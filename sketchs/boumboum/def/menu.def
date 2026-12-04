@@ -13,5 +13,6 @@
     Z(ECHOs____,"echo       ")
     Z(REVERb___,"reverb     ")
     Z(SEQ______,"sequencers ")
+    Z(SEQCHAN__,"seqChannels")    
     
 

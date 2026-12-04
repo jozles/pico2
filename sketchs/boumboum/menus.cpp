@@ -333,7 +333,7 @@ enum SeqCoders {        // coders pour menu sequencers
      SEQGLEVATT,
      SEQMODE,
      SEQSTEPSNB,
-     SEQSTEPLEV
+     SEQCHAN_NB
 };
 
 // ****** inits ******
@@ -1009,7 +1009,8 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
                         case SEQMENU: break;
                         case SEQGLEV: break;
                         case SEQGLEVATT: break;
-                        case SEQSTEPLEV: break;
+                        case SEQSTEPSNB: break;
+                        case SEQCHAN_NB: break;
                         default: break;
                     }
                 }
@@ -1018,6 +1019,11 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
                     snprintf(buf+2+3*s,LINE_LEN-2,"%2u ",seqCoderStepLev[0][line][s]);  // first seq only for the moment
                 }
                 break;
+
+            case SEQCHAN__:
+                if(varChge){
+                }
+                break;              
 
             default:break;
 
@@ -1122,7 +1128,7 @@ void coders_for_sequencer(volatile int16_t* cTC,volatile bool* cTS,volatile bool
 // les autres switchs passent en mode scope si le type de menu le gère ; coderNb indique le nombre de coders valides (coder 0 inclu)
 // cTC table des coders de la ligne ; cTS table des switchs ; cTB table des touchButtons 
 uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8_t line_len,uint8_t object_type,volatile int16_t* cTC,volatile bool* cTS, volatile bool *cTB,
-     uint16_t *maxi,uint16_t** var,uint8_t varNb,uint8_t switchsNb,uint8_t line0)
+     uint16_t *maxi,uint16_t** var,uint8_t varNb,uint8_t switchsNb,uint8_t line0,int8_t item)
 {
 
     uint8_t line=line0;

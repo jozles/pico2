@@ -19,7 +19,7 @@ extern uint16_t    lfosCodersFreqAtt[MAX_LFO];               // frequency input 
 extern uint16_t    lfosCoderCycleR[MAX_LFO];
 extern int16_t     lfo_ctl_input_id[MAX_LFO][TOTAL_INPUTS_ID_REAL];
 
-uint8_t stepAmpl=MAX_16B_LINEAR_VALUE/16;     // nbre d'intervalles / 3db
+uint8_t stepAmpl=MAX_16B_LINEAR_VALUE/16;     // // number of steps per 3 dB
 uint16_t amplLevel[MAX_16B_LINEAR_VALUE];     // old law, 3 dB steps: voice gain (an integer multiplier: 1 at step 1) and any other user of the table
 uint16_t waveLevel[WAVE_LEVEL_STEPS];         // new law of the wave amplitudes: WAVE_LEVEL_STEPS fine steps over AMPL_RANGE_DB
 
@@ -97,7 +97,7 @@ static inline int32_t baseLevel(const Voice* v,uint8_t item){
     return glideEnabled?(int32_t)glideBase[v-voices][item]:levelOf(v,item);
 }
 
-// compute: the target level of a wave (item 0..5) or of the voice gain (item 6), from the stored coders and the stored value of its input
+/*/ compute: the target level of a wave (item 0..5) or of the voice gain (item 6), from the stored coders and the stored value of its input
 void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){                          // fitted for waves & genAmpl gain control !!
 
     const int32_t amplMax=32767;                                                        // waves and genAmpl are both int16_t (0..0x7fff)
@@ -121,6 +121,20 @@ void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){                  
 
         //v->waveAmplChge[item]=true;
         v->newBasicWaveAmpl[item]=(int16_t)v1;                                          // 0 -> (0x7fff), already clamped above
+    }
+}*/
+
+// compute: the target level of a wave (item 0..5) or of the voice gain (item 6), from the stored coders and the stored value of its input
+void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){                          // fitted for waves & genAmpl gain control !!
+
+    const int32_t amplMax=32767;                                                        // waves and genAmpl are both int16_t (0..0x7fff)
+    const int16_t valeur=ctl_input_val[v->voice_ctl_input_id[VSPW+item]];               // the amplitude inputs are laid out from VSPW on: VSPW + wave number (6 = gain)
+
+    if(item==BASIC_WAVES_NB){                                                           // gain of the voice
+        v->genAmpl=(int16_t)ctlCombine(baseLevel(v,item),v->coderGenAmplAtt,valeur,0,0,amplMax);                   // shift 0: the input is added as a linear amplitude
+    }
+    else if(item<BASIC_WAVES_NB){                                                       // waves
+        v->newBasicWaveAmpl[item]=(int16_t)ctlCombine(baseLevel(v,item),v->coderWaveAmplAtt[item],valeur,0,0,amplMax);
     }
 }
 

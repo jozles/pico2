@@ -539,11 +539,16 @@ void __not_in_flash_func(setLfosFrCoders)(uint8_t lfo, uint16_t coderFreq, uint1
     restore_interrupts(irq);
 }
 
-// compute only: the cycle ratio from the stored coders and the stored value of the input
+/*/ compute only: the cycle ratio from the stored coders and the stored value of the input
 void __not_in_flash_func(setLfosCycleR)(uint8_t lfo)
 {
     const int16_t valeur = ctl_input_val[lfo_ctl_input_id[lfo][LCR_]];
     lfosCycleR[lfo]=(uint16_t)(lfosCoderCycleR[lfo]+(((valeur>>9)*lfosCoderCycleRAtt[lfo])>>MAX_CTL_ATT_SHIFT));    // base + attenuated input (shift 9: one whole turn with a full-scale input) ; read as &63 by lfosHandler
+}*/
+// compute only: the cycle ratio from the stored coders and the stored value of the input
+void __not_in_flash_func(setLfosCycleR)(uint8_t lfo)
+{
+    lfosCycleR[lfo]=(uint16_t)ctlCombine(lfosCoderCycleR[lfo],lfosCoderCycleRAtt[lfo],ctl_input_val[lfo_ctl_input_id[lfo][LCR_]],9,INT32_MIN,INT32_MAX);   // shift 9: one whole turn with a full-scale input ; no clamp, read as &63 by lfosHandler
 }
 
 // load the coders of the cycle ratio, then compute it
@@ -557,10 +562,10 @@ void __not_in_flash_func(setLfosCycleRCoders)(uint8_t lfo, uint16_t coderCycleR,
 }
 
 // same as setLfosCycleRCoders: kept because tests.cpp still calls this name ; to remove when tests.cpp is rewritten
-void __not_in_flash_func(setLfosCycleR)(uint8_t lfo, uint16_t coderCycleR, uint16_t coderCycleRAtt)
+/*void __not_in_flash_func(setLfosCycleR)(uint8_t lfo, uint16_t coderCycleR, uint16_t coderCycleRAtt)
 {
     setLfosCycleRCoders(lfo,coderCycleR,coderCycleRAtt);
-}
+}*/
 
 void lfosInit(){
     printf("%u lfos init\n",MAX_LFO);

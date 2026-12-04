@@ -7,4 +7,6 @@
     //X(SEQ_CH_STEP_VALUE,"SCSV")     // every step of every channel has one level value output
     X(SEQ_GEN_GATE,"SGGA")          // every channel has one gate output
     //X(SEQ_STEP_GATE,"SGAT")         // every step of every channel has one gate output
+    X(SEQ_COUNTER_RESET,"SCRC")     // counter reset gate
+    X(SEQ_COUNTER_STATUS,"SCCS")    // counter status value  
     X(SEQ_COUNTER,"SCNT")           // counter value

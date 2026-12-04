@@ -683,7 +683,7 @@ static inline int32_t sat32(int64_t x)
     return (x > INT32_MAX) ? INT32_MAX : ((x < INT32_MIN) ? INT32_MIN : (int32_t)x);
 }
 
-// level of a send or return: table value of the coder + attenuated input, as the wave levels of setVoiceAmpl (but with echoLevelTab)
+/*/ level of a send or return: table value of the coder + attenuated input, as the wave levels of setVoiceAmpl (but with echoLevelTab)
 static inline int32_t echoLevel(int32_t coder, int32_t att, int16_t input)
 {
     if (coder < 0) coder = 0;
@@ -692,6 +692,13 @@ static inline int32_t echoLevel(int32_t coder, int32_t att, int16_t input)
     if (v < 0) v = 0;
     if (v > 32767) v = 32767;
     return v;
+}*/
+// level of a send or return: table value of the coder + attenuated input, as the wave levels of setVoiceAmpl (but with echoLevelTab)
+static inline int32_t echoLevel(int32_t coder, int32_t att, int16_t input)
+{
+    if (coder < 0) coder = 0;
+    if (coder > WAVE_LEVEL_STEPS - 1) coder = WAVE_LEVEL_STEPS - 1;
+    return ctlCombine(echoLevelTab[coder], att, input, 0, 0, 32767);    // shift 0: the input is added as a linear amplitude
 }
 // compute: delay, feedback and return of an echo, from the stored coders and the stored values of its inputs
 void __not_in_flash_func(setEcho)(uint8_t echo)

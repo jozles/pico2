@@ -7,7 +7,7 @@
 
 #include "rc_33tables.h"
 
-#define VERSION "v1.55"
+#define VERSION "v1.56"
 
 #define PI 3.14159265359
 
@@ -162,6 +162,9 @@ typedef enum {
         MENU0_NB
 #undef Z
 }  Menu;
+
+#define GLCODER 15
+#define GLCODERATT 14
 
 #define MAX_STEP_FRA 65536  // décimales ratio sampleFreq/currFreq/adsr
 

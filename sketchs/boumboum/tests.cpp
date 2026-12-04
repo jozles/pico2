@@ -81,7 +81,7 @@ void sub_lfo(uint8_t object_type,uint8_t object_nb,uint8_t obj_inp_nb,uint8_t vI
         launcher=LFO______;
         setLfosFrCoders(lfo,coder,0);
         setLfosFrequency(lfo);
-        setLfosCycleR(lfo,MAXCODER_RC/2,0);
+        setLfosCycleRCoders(lfo,MAXCODER_RC/2,0);
     }
     else {
         launcher=TBUTTON__;
@@ -138,7 +138,7 @@ void lfoSetup(uint8_t lfo,float freq,uint8_t fAtt,uint8_t rc,uint8_t rcAtt)
 {
         setLfosFrCoders(lfo,calcLfoCoderFreq(freq),fAtt); // freq: lfo frequency in Hz
         setLfosFrequency(lfo);
-        setLfosCycleR(lfo,rc,rcAtt);
+        setLfosCycleRCoders(lfo,rc,rcAtt);
 }
 
 void asetup(uint8_t adsr,uint8_t att,uint8_t dec, uint8_t sus,uint8_t rel, uint8_t lev){
@@ -315,7 +315,7 @@ void oldTest()
 
         setVoiceFilter(&voices[0],coderFil,100,255,0,255);
         //setLfosFreq(filtLfo,1790);
-        //setLfosCycleR(filtLfo,0,0);
+        //setLfosCycleRCoders(filtLfo,0,0);
 
         //obj_connect(objects_first_input_id[VOICE____]+1*VOICES_INPUTS_NB+VFIL,objects_first_output_id[LFO______]+filtLfo*MAX_OUTPUTS_PER_OBJ+LTRI);        
         
@@ -337,7 +337,7 @@ void oldTest()
         
         setLfosFrCoders(filtLfo,coderLfo6sec,0);    //1384
         setLfosFrequency(filtLfo);
-        setLfosCycleR(filtLfo,0,0);     //MAXCODER_RC/2,0);
+        setLfosCycleRCoders(filtLfo,0,0);     //MAXCODER_RC/2,0);
 
         obj_connect(objects_first_input_id[VOICE____]+1*VOICES_INPUTS_NB+VFIL,objects_first_output_id[LFO______]+filtLfo*LFO_OUTPUTS_NB+LTRI);
     }
@@ -366,7 +366,7 @@ void oldTest()
 
         setLfosFrCoders(lfo,coderLfo3_5sec,0); // 1819 0.375hz ; 2239 0.75hz ; 2659 1.5hz ; 3079 3hz ; 3499 6hz
         setLfosFrequency(lfo);
-        setLfosCycleR(lfo,0,0);
+        setLfosCycleRCoders(lfo,0,0);
 
         vsetup(voice,coderF,coderAttF,coderA,coderAttA,cr,crAtt,vwave);
 
