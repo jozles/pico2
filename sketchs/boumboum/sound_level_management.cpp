@@ -14,12 +14,11 @@
 extern Voice voices[MAX_VOICES];
 extern int16_t ctl_input_val[TOTAL_INPUTS_ID_REAL];
 
-extern uint16_t    lfosCodersFreq[MAX_LFO];                  // frequency coder value
-extern uint16_t    lfosCodersFreqAtt[MAX_LFO];               // frequency input attenuator value
-extern uint16_t    lfosCoderCycleR[MAX_LFO];
-extern int16_t     lfo_ctl_input_id[MAX_LFO][TOTAL_INPUTS_ID_REAL];
+int16_t  genSynthLevel=GL_CODER_INIT<<CODER_BASE_SHIFT;  // general level of the synth, 0..0x7fff: computed by setSynthLevel, read once per buffer by fillVoiceBuffer
+uint16_t genSynthLevelCoder=GL_CODER_INIT;                // general level coder (GLCODER), 0..MAX_CODER_VAL
+uint16_t genSynthLevelAttCoder=0;                         // attenuator of the general level input (GLCODERATT), 0..MAX_ATT_CODER_VAL
 
-uint8_t stepAmpl=MAX_16B_LINEAR_VALUE/16;     // // number of steps per 3 dB
+uint8_t stepAmpl=MAX_16B_LINEAR_VALUE/16;     // number of steps per 3 dB
 uint16_t amplLevel[MAX_16B_LINEAR_VALUE];     // old law, 3 dB steps: voice gain (an integer multiplier: 1 at step 1) and any other user of the table
 uint16_t waveLevel[WAVE_LEVEL_STEPS];         // new law of the wave amplitudes: WAVE_LEVEL_STEPS fine steps over AMPL_RANGE_DB
 
@@ -101,7 +100,7 @@ static inline int32_t baseLevel(const Voice* v,uint8_t item){
 void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){                          // fitted for waves & genAmpl gain control !!
 
     const int32_t amplMax=32767;                                                        // waves and genAmpl are both int16_t (0..0x7fff)
-    const uint8_t shift=MAX_CTL_ATT_SHIFT;
+    const uint8_t shift=MAX_ATT_CODER_SHIFT;
     const int32_t valeur=ctl_input_val[v->voice_ctl_input_id[VSPW+item]];               // the amplitude inputs are laid out from VSPW on: VSPW + wave number (6 = gain)
 
     if(item==BASIC_WAVES_NB){                                                           // gain of the voice
@@ -114,7 +113,7 @@ void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){                  
     else if(item<BASIC_WAVES_NB)                                                        // waves
     {
         int32_t vat=v->coderWaveAmplAtt[item];
-        int32_t v0=(valeur*vat)>>shift;                                                 // signed multiply and arithmetic shift, no overflow while vat <= MAX_CTL_ATT
+        int32_t v0=(valeur*vat)>>shift;                                                 // signed multiply and arithmetic shift, no overflow while vat <= MAX_ATT_CODER_VAL
         int32_t v1=baseLevel(v,item)+v0;
         if(v1<0){v1=0;}                                                                 // clipping
         if(v1>amplMax){v1=amplMax;}
@@ -198,3 +197,24 @@ void __not_in_flash_func(ampGlideTick)(){                                       
     while(n--){glideStep();}
 }
 
+// ***************** general level of the synth *****************
+// coders GLCODER (level, 0..MAX_CODER_VAL) and GLCODERATT (attenuator of the level input): active in every menu, always at the same place
+// genSynthLevel (0..0x7fff) multiplies the whole mix (voices, echo and reverb) at the end of fillVoiceBuffer, with a ramp over the buffer
+// linear law for now (the input shaping module will come later) ; there is no general level input yet: its value is taken as 0
+
+// compute only: the general level, from the stored coders
+void __not_in_flash_func(setSynthLevel)()
+{
+    const int16_t input=0;                                                              // no general level input yet
+    genSynthLevel=(int16_t)ctlCombine((int32_t)genSynthLevelCoder<<CODER_BASE_SHIFT,genSynthLevelAttCoder,input,0,0,0x7fff);   // shift 0: the input is added as a linear level
+}
+
+// load the coders of the general level, then compute it
+void __not_in_flash_func(setSynthLevelCoders)(uint16_t coder,uint16_t coderAtt)
+{
+    const uint32_t irq=save_and_disable_interrupts();
+    genSynthLevelCoder=coder;
+    genSynthLevelAttCoder=coderAtt;
+    setSynthLevel();
+    restore_interrupts(irq);
+}

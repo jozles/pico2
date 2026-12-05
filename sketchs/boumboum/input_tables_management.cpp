@@ -36,7 +36,7 @@ extern uint16_t  lfmCoderAtt[LFM_INPUTS_NB][MAX_LFM];
 extern int16_t   lfm_ctl_input_id[LFM_INPUTS_NB][MAX_LFM];
 extern int16_t   lfm_ctl_output_id[LFM_OUTPUTS_NB][MAX_LFM];
 extern int16_t   intermediateOutputValues[MAX_LFM];
-extern int16_t   lfmGenAttValue[MAX_LFM];
+extern int32_t   lfmGenAttValue[MAX_LFM];
 extern int16_t   lfmOutputValues[MAX_LFM];
 extern uint8_t   lfmInputType[LFM_INPUTS_NB][MAX_LFM];
 
@@ -46,17 +46,16 @@ extern int16_t   echo_ctl_input_id[ECHO_INPUTS_NB][MAX_ECHO];
 
 /* ************            objets           ************ */
 
-// les objets de l'application sont des boites munies d'entrées et de sorties
+// les objets de l'application sont des boites munies d'entrées et de sorties (explications détaillées : ctl_values.h)
 //
 // il y a 2 types d'entrées : 
 //      les signaux de controle
 //      les signaux audio 
-// chaque entrée a un codeur de valeur manuelle + 1 coder d'atténuation pour la valeur "externe" 
-// certains paramètres d'objets n'ont pas d'entrée externe donc juste un coder (durées des adsr)
-// un paramètre interne de "normalisation" associé à chaque entrée sert à leur mise à l'échelle (inutilisé?)
-// le nombre maxi d'entrées est fixe pour tous les objets et en général excédentaire
-// Donc, pour chaque entrée d'objet, il y a au moins : valeur du coder de base, valeur de coder d'atténuation, niveau manuel normalisé, valeur de normalisation
-// En cours de développement, les valeurs de normalisation ne sont pas toujours implémentées
+// chaque entrée a un coder de valeur manuelle (coder de base) + 1 coder d'atténuation pour la valeur "externe" (la sortie d'un autre objet)
+// certains paramètres d'objets n'ont pas d'entrée externe donc juste un coder
+// le nombre maxi d'entrées est fixe pour chaque type d'objet
+// Donc, pour chaque entrée d'objet, il y a : valeur du coder de base, valeur du coder d'atténuation, valeur de l'entrée (ctl_input_val)
+// (la "normalisation" par entrée est abandonnée : la mise à l'échelle se fait par le décalage d'entrée de chaque fonction setxxxxyyyy, via ctlCombine)
 //
 // Dynamique :
 //      Lorsque quelque chose change, l'effet doit être reporté sur tout ce qui est concerné
@@ -64,34 +63,33 @@ extern int16_t   echo_ctl_input_id[ECHO_INPUTS_NB][MAX_ECHO];
 //      Le changement d'un coder (base ou atténuation) ou d'une valeur d'entrée nécessite au moins le recalcul de l'entrée, 
 //          et si c'est un objet de controle, la mise à jour de la sortie et de toutes les entrées chainées
 //
-// la mise à jour d'une entrée d'un objet se fait avec la fonction set/objet/paramètre (ex setAdsrDur, setLFoFreq, setLfm)
-// avec des arguments selon le type d'objet (ex le n° d'objet, l'entrée concernée et la valeur de l'entrée - setAdsrDur(adsr,ADSR_ATT,dur) )
-// la mise à jour des entrées chainées sur une sortie se fait avec la fonction update_inputs(id,valeur) qui remonte la chaine des id
-// la fonction setxxxxyyyyCoders charge les coders dans les variables adhoc de l'objet puis exécute setxxxxyyyy qui met à jour les variables internes de l'objet et fait update_inputs si une/des sorties sont modifiées
-// 
+// deux fonctions par paramètre d'objet (modèle : setVoiceFilter, setVoiceFreqCoders/setVoiceFrequency) :
+//      setxxxxyyyyCoders(objet, coders...) range les coders dans les variables de l'objet (interruptions masquées) puis appelle setxxxxyyyy ;
+//          elle est appelée dans les inits et dans les menus (menuLineDsp)
+//      setxxxxyyyy(objet...) calcule seulement, à partir des coders rangés et de la valeur rangée de l'entrée ;
+//          elle est appelée aussi par update_inputs quand la valeur d'une entrée change ; si une sortie de l'objet change, elle appelle update_inputs
+// la mise à jour des entrées chainées sur une sortie se fait avec la fonction update_inputs(id,valeur) qui parcourt la chaine des id
+// ainsi les paramètres utilisés dans la production des voices sont tenus à jour en temps réel (ils sont lus à chaque début de remplissage de buffer de son)
+//
+// Calcul standard d'une entrée : ctlCombine(coder, att, entrée, décalage, mini, maxi) = coder + ((entrée >> décalage) × att) >> MAX_ATT_CODER_SHIFT,
+//      borné à [mini, maxi] (seul le résultat final est borné)
+//      coder d'atténuation : 0..MAX_ATT_CODER_VAL (256 = l'entrée passe entière)
+//      coder de base standard : 0..MAX_CODER_VAL (255), utilisé décalé de CODER_BASE_SHIFT (même échelle 16 bits que l'entrée atténuée)
+//      décalage d'entrée d'une grandeur en pas : 15 - log2(nombre de pas) (ex. durées des adsr : 128 pas, décalage 8)
 // Cas des fréquences et durées
-//      En principe le coder et l'entrée sont linéaires et la conversion de la somme est à la fin de la fonction setxxxxyyyy 
-//      cette somme est en principe un step dans une table, la valeur du step étant la vitesse de lecture de la table
-//      la table est lue dans le handler de l'objet (lfosHandler,AdsrHandler,FillVoices etc) à une fréquence d'échantillonage propre.
+//      le coder et l'entrée sont linéaires (fréquences : 768 pas par octave, décalage d'entrée 3) ; la somme est convertie à la fin de setxxxxyyyy
+//      en un pas de lecture de table (vitesse de lecture), table lue dans le handler de l'objet (lfosHandler, adsrHandler, fillVoices etc) à sa propre fréquence d'échantillonnage
 // Cas des amplitudes
-//      Il s'agit de sons qui sont à ajouter : les 2 niveaux (coder de base et entrée atténuée/normalisée) sont convertis puis la somme est effectuée
-//      cette somme est l'indice d'une table de dé-linéarisation (amplLevel[])
-// Cas banalisé (devrait devenir la norme) (ex lfm) : les coders sont des valeurs 8 bits ; 
-//      le 'base coder' est stocké dans les params de l'objet en valeur 8 bits ; lors de son utilisation il est shifté en int16
-//      le 'att coder' est stocké dans les params de l'objet en valeur 8 bits; il multiplie la valeur entrée et le résultat est >>8 (atténuateur)
-//      la valeur entrée provient d'une sortie d'objet en int16_t 
-//      la mise à jour des coders se fait via la fonction set qui recalcule éventuellemnt la sortie via update_inputs 
-// la fonction set est utilisée 3 fois : dans les inits, dans le menu de saisie des coders (menuLineDsp) et dans la mise à jour des entrées (update_inputs)
-// ainsi les paramètres utilisés dans la production des voices sont tenus à jour en temps réel (ils sont échantillonnés à chaque début de remplissage de buffer de son)
+//      le coder est d'abord converti par sa table de niveaux (waveLevel, amplLevel), puis l'entrée atténuée s'y ajoute en linéaire (décalage 0)
 //
 // il y a 2 types de sorties :
 //      les signaux audio
-//          les signaux audios sont sommés voix par voix par la fonction fillvoice ; chaque onde et bruit a une entrée d'amplification à 16 bits
+//          les signaux audios sont sommés voix par voix par fillVoices ; chaque onde et bruit a une entrée d'amplitude
 //      les contrôles
-//          les contrôles sont des sorties en 16 bits signés (lfos, adsr, mux, switchs etc)
-//          ils sont recadrés selon le type de l'entrée à laquelle ils sont appliqués (par ex, une fréquence est sur 13 bits, un rc sur 5 bits, une durée sur 7 bits, les binaires (touchb) 0/1)
-//          comme déjà dit, coders et sorties atténuées sont "ajoutés" selon le type d'entrée
-//          le nombre maxi de sorties possibles est fixe pour tous les objets et excédentaire
+//          les contrôles sont des sorties en 16 bits signés (lfos, adsr, lfm, touch buttons, séquenceurs) :
+//              bipolaire -0x7fff..0x7fff, unipolaire 0..0x7fff, gate 0 ou 0x7fff (déclenchement au passage du seuil ctl_input_tlev)
+//          la sortie arrive brute à l'entrée : c'est la fonction setxxxxyyyy de l'objet récepteur qui la recadre (décalage) et l'atténue
+//          le nombre maxi de sorties est fixe pour chaque type d'objet
 // 
 // les variables décrivant les objets sont réparties entre
 //      les objets (jeu de tables indicées sur le numéro d'objet)
@@ -99,18 +97,18 @@ extern int16_t   echo_ctl_input_id[ECHO_INPUTS_NB][MAX_ECHO];
 //      les sorties de controle (jeu de tables indicées sur le numéro de sortie)
 // le "cablage" entre entrées et sorties se fait au moyen de ces tables (voir description ci-après)
 // 
-// la production des valeurs de sortie de chaque objet est cadencée via plusieurs horloges (irq)
-// la fabrication des valeurs est incorporée au producteur pour les basses fréquences
+// la production des valeurs de sortie de chaque objet est cadencée par l'interruption à 1 kHz (lfos, adsr...)
 // 
 // objets :
-//      voices  =   oscillateurs à fréquences audio fournissant sinus, triangle, dent de scie, carré
-//                  l'ensemble à rapport cyclique réglable, bruit blanc et rose. Les 6 signaux mixés
-//      lfos    =   oscillateurs à fréquences audio fournissant sinus, triangle, dent de scie, carré
+//      voices  =   oscillateurs à fréquences audio fournissant sinus, triangle, dent de scie, carré,
+//                  l'ensemble à rapport cyclique réglable, bruit blanc et rose ; les 6 signaux mixés, puis filtre et envois vers l'écho et la réverbération
+//      lfos    =   oscillateurs basses fréquences fournissant sinus, triangle, dent de scie, carré
 //                  l'ensemble à rapport cyclique réglable
-//      touch b =   touches du pupitre de commande
+//      touch b =   touches du pupitre de commande (gate 0x7fff tant que la touche est touchée)
 //      shapers =   séquences à 4 étapes (adsr) + niveau de sustain ; déclenchement selon trig et tlev 
-//      mixers  =   mélangeurs audio ou de controles (atténuateurs pour chaque entrée, entrée 0=gain général ; ampli de sortie pour les audio)
-//      séquenceurs = générateurs d'impulsions et/ou valeurs 16bits programmables
+//      lfm     =   mélangeurs de controles (entrée 0 = gain général, entrées 1-3 mélangées ; un coder de base et un atténuateur par entrée)
+//      séquenceurs = MAX_SEQ séquenceurs de SEQ_CHANNEL_NB canaux de SEQ_STEP_NB pas ; par canal une sortie de valeur et une sortie de gate ;
+//                  entrées : niveau général, start/stop, horloge
 //      générateurs d'écho = délai, injection, niveau
 //      générateurs de réverbération, durée, brillance, niveau
 //
@@ -118,60 +116,59 @@ extern int16_t   echo_ctl_input_id[ECHO_INPUTS_NB][MAX_ECHO];
 //      créer sa description (structure comme voice ou tables comme lfo)
 //      l'ajouter à la liste dans objects.def
 //      créer les 2 fichiers *names.def pour décrire ses entrées et sorties
-//      (ajouter pour chaque entrée un nom de type dans norm_types.def)
+//      ajouter pour chaque entrée son type de mise à jour dans update_types.def (le case de update_inputs qui la calcule)
 //      ajouter dans const.h
-//              son TOTAL_xxx dans les lignes TOTAL_INPUTS_REAL et TOTAL_OUTPUTS_REAL      (dans l'enum ci-après ?)
+//              son TOTAL_xxx dans les lignes TOTAL_INPUTS_REAL et MAX_OUTPUTS_REAL
 //              un paragraphe enum d'entrées et de sorties
-//      ajouter ci-aprés
+//      ajouter ci-après
 //              un paragraphe nom des entrées et des sorties 
 //              un paragraphe d'init dans init_objects_inputs et init_objects_outputs 
 //      ajouter le traitement d'update dans update_inputs
-//      ajouter un case dans menu_line_dsp qui gère la mise à jour des coders
+//      ajouter un case dans menuLineDsp (menus.cpp) qui gère la mise à jour des coders, et l'enum de ses coders dans menus.cpp
+//      ajouter dans boumboum.cpp sa table de coders, sa table des maxima et sa table var, et son appel de coders_for_menu ; les tables var dans menus_init
 //      ajouter dans le fichier qui le reçoit
 //              la fonction d'init de ses variables
-//              les fonctions setxxxxyyyy vues plus haut
+//              les fonctions setxxxxyyyyCoders et setxxxxyyyy vues plus haut
 //              un handler
 //      ajouter l'appel de son init dans setup()
 
 /* ************ control inputs and outputs ************* */
 
-// every control input of every object (including unuseful inputs)
-//    has an unique id which gives access to its parameters (value, source, norm, name etc)
-// every object type has an [object_type]_ctl_input_id table with [object_type#][input#] elements 
-// (the ids table for the inputs of every objects of this type)
-// object inputs are described in files [object_type]_input_names.def (ex: lfos_inputs_names.def)
-// ex: lfo#3 input#1 has the id : lfo_ctl_input_id[3][1] which is the index in the tables ctl_input_xxx[]
-// or: lfo_ctl_input_id[3][LCRA]
-// table ctl_input_id_chain[] allows to chain the inputs which are connected to the same output for faster access
+// every control input of every object (including the unused inputs)
+//    has a unique id which gives access to its parameters (value, source, trigger, name etc)
+// every object type has an [object_type]_ctl_input_id table with [object#][input#] elements 
+// (the ids of the inputs of every object of this type) ; lfm, echo and reverb use the other order: [input#][object#]
+// object inputs are described in files [object_type]_inputs_names.def (ex: lfos_inputs_names.def)
+// ex: lfo#3 input#1 has the id lfo_ctl_input_id[3][1], which is the index in the tables ctl_input_xxx[]
+// or: lfo_ctl_input_id[3][LCR_]
+// table ctl_input_id_chain[] links the inputs connected to the same output, for a fast update of all of them
 
 int16_t ctl_input_val[TOTAL_INPUTS_ID_REAL];                       // current value of every input
-int16_t ctl_input_prev_val[TOTAL_INPUTS_ID_REAL];                  // all inputs prev values for trig level identification
-int16_t ctl_input_srce[TOTAL_INPUTS_ID_REAL];                      // all inputs sources ie outputs used for inputs (useful for disconnection) 
-//uint8_t ctl_input_norm[TOTAL_INPUTS_ID_REAL]];                      // all inputs norm type (0 nothing ; 1 lfo_freq ; 2 vce freq ; 3 rc ; 4 ampl 0-31 etc)
-int16_t ctl_input_shft[TOTAL_INPUTS_ID_REAL];                      // all inputs values shift type (0 no shift ; in)  ??????? input shifting not yet implemented
-uint8_t ctl_input_trig[TOTAL_INPUTS_ID_REAL];                      // all inputs trig type ; reset when read
-int16_t ctl_input_tlev[TOTAL_INPUTS_ID_REAL];                      // all inputs trig level
-char    ctl_input_name[TOTAL_INPUTS_ID_REAL][IN_OUT_NAME_LEN];     // all inputs names
-uint8_t ctl_input_update_type[TOTAL_INPUTS_ID_REAL];               // all inputs update specific job
-uint8_t ctl_input_object[TOTAL_INPUTS_ID_REAL];                    // all inputs object#
+int16_t ctl_input_prev_val[TOTAL_INPUTS_ID_REAL];                  // previous value of every input: detects the crossing of the trigger level
+int16_t ctl_input_srce[TOTAL_INPUTS_ID_REAL];                      // source of every input: the output connected to it (used to disconnect it)
+//uint8_t ctl_input_norm[TOTAL_INPUTS_ID_REAL]];                      // abandoned: the scaling is done by the input shift of every setxxxxyyyy (left here on purpose)
+int16_t ctl_input_shft[TOTAL_INPUTS_ID_REAL];                      // shift type of every input (0 no shift ; 1 +0x8000): set by the mapping menu, not used by update_inputs yet
+uint8_t ctl_input_trig[TOTAL_INPUTS_ID_REAL];                      // trigger mode of every input (Inputs_trig_modes: none, up, down, both)
+int16_t ctl_input_tlev[TOTAL_INPUTS_ID_REAL];                      // trigger level of every input
+char    ctl_input_name[TOTAL_INPUTS_ID_REAL][IN_OUT_NAME_LEN];     // name of every input
+uint8_t ctl_input_update_type[TOTAL_INPUTS_ID_REAL];               // update type of every input (Update_types, update_types.def): the case of update_inputs that computes it
+uint8_t ctl_input_object[TOTAL_INPUTS_ID_REAL];                    // number of the object of every input
 
-int16_t ctl_input_id_chain[TOTAL_INPUTS_ID_REAL];                  // next id(input) with same output (-1/NO_LINK if nothing)
-
-uint8_t norm_dividers[]={0,16-5,16-6,16-3};              // to add ; not used for now
+int16_t ctl_input_id_chain[TOTAL_INPUTS_ID_REAL];                  // next input connected to the same output (NO_LINK if none)
 
 // pour retrouver les id de toute input ou output, l'init d'icelles charge le numéro du premier id de chaque object
 
 int16_t objects_first_input_id[OBJECT_TYPES_NB];
 int16_t objects_first_output_id[OBJECT_TYPES_NB];
 
-// every control output of every object has an unique id which gives access to the name and input link chain of the output
-// every object type has an [object]_ctl_output_id table with [object_type#][output#] elements
-// (ids table for the outputs of every objects of this type)
-// object outputs are described in files [object_type]_output_names.def (ex: lfos_outputs_names.def)
-// ex: lfo#2 output#3 has the id : lfo_ctl_output_id[2][3] which is the index in the tables ctl_output_xxx[] 
+// every control output of every object has a unique id which gives access to the name of the output and to the chain of the inputs connected to it
+// every object type has an [object_type]_ctl_output_id table with [object#][output#] elements (lfm: [output#][object#])
+// (the ids of the outputs of every object of this type)
+// object outputs are described in files [object_type]_outputs_names.def (ex: lfos_outputs_names.def)
+// ex: lfo#2 output#3 has the id lfo_ctl_output_id[2][3], which is the index in the tables ctl_output_xxx[] 
 // or: lfo_ctl_output_id[2][LSAW]
-// table ctl_output_id_chain[] (one element per output) chains the inputs connected to the same output for faster access
-// contains first input id of the chain or -1/NO_LINK
+// table ctl_output_id_chain[] (one element per output) holds the first input connected to the output (NO_LINK if none) ;
+// the next ones follow through ctl_input_id_chain[]
 
 /* ************** fichiers *.def des enum *************** */
 
@@ -180,8 +177,8 @@ int16_t objects_first_output_id[OBJECT_TYPES_NB];
 // pareil pour ses sorties [objet]_outputs_names.def
 // une autre liste concerne les procédures de mise à jour des valeurs des entrées
 
-char      ctl_output_name[MAX_OUTPUTS_REAL][IN_OUT_NAME_LEN];    // all objects outputs names
-int16_t   ctl_output_id_chain[MAX_OUTPUTS_REAL];                 // all objects outputs chain to input (first link)
+char      ctl_output_name[MAX_OUTPUTS_REAL][IN_OUT_NAME_LEN];    // name of every output
+int16_t   ctl_output_id_chain[MAX_OUTPUTS_REAL];                 // first input connected to every output (NO_LINK if none)
 uint8_t   ctl_output_objects_nb[OBJECT_TYPES_NB];
 
 // ***** objets *****
@@ -361,16 +358,22 @@ bool init_objects_outputs(void)
     objects_first_output_id[SEQUENCER]=curr_output;
     for (uint16_t outs=0;outs<SEQ_OUTPUTS_NB;outs++)
     {
+        // order of the outputs (const.h, SEQ_OUT_xxx): the value of every channel, the gate of every channel, then one output for every other name
+        uint8_t name;
+        int8_t  chan;
+        if(outs<SEQ_CHANNEL_NB)        {name=SEQ_CH_VALUE;chan=(int8_t)outs;}
+        else if(outs<2*SEQ_CHANNEL_NB) {name=SEQ_GEN_GATE;chan=(int8_t)(outs-SEQ_CHANNEL_NB);}
+        else                           {name=(uint8_t)(SEQ_COUNTER_RESET+outs-2*SEQ_CHANNEL_NB);chan=-1;}
+
         for(uint8_t seq=0;seq<MAX_SEQ;seq++)
         {        
             ctl_output_id_chain[curr_output]=NO_LINK;
             seq_ctl_output_id[seq][outs]=curr_output;
-            if(outs<SEQ_OUTPUTS_NB){
-                char buf[IN_OUT_NAME_LEN]={'S','E','Q','_'};
-                convIntToString(buf+3,seq,3);
-                memcpy(buf+6,&seq_outputs_names[outs],OBJ_IO_NAME_LEN-1);
-                memcpy(ctl_output_name[curr_output],buf,IN_OUT_NAME_LEN);
-            }
+            char buf[IN_OUT_NAME_LEN]={'S','E','Q'};                // "SEQ" + sequencer + name (4 characters) + channel: SEQ0SCHV2 ; without a channel: SEQ0SCNT
+            buf[3]=(char)('0'+seq);
+            memcpy(buf+4,&seq_outputs_names[name],OBJ_IO_NAME_LEN-1);
+            if(chan>=0){buf[8]=(char)('0'+chan);}
+            memcpy(ctl_output_name[curr_output],buf,IN_OUT_NAME_LEN);
             curr_output++;
             if(curr_output>MAX_OUTPUTS_REAL){
                 printf("5-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
@@ -379,7 +382,7 @@ bool init_objects_outputs(void)
     }
 
 
-// ajouter ici d'autres générateurs lents  (sequencers, kbd etc) ps: les voices n'ont pas de sorties lentes
+// ajouter ici d'autres générateurs lents (kbd etc) ; les voices n'ont pas de sorties de contrôle
 
     printf("init_objects_outputs(%u)\n",curr_output-1);
 
@@ -589,7 +592,7 @@ uint8_t init_objects_inputs(void)
             for(uint8_t ins=0;ins<SEQ_INPUTS_NB;ins++)              // one sequencer all inputs
             {
 
-                    if(curr_input>=TOTAL_INPUTS_ID_REAL){return 2;}             // checked before any write
+                    if(curr_input>=TOTAL_INPUTS_ID_REAL){return 7;}             // checked before any write
                     seq_ctl_input_id[seq][ins]=curr_input;
                     ctl_input_id_chain[curr_input]=NO_LINK;
                     ctl_input_object[curr_input]=seq;
@@ -611,9 +614,9 @@ uint8_t init_objects_inputs(void)
         
     }
 
-    printf("init_obects_inputs(%u)\n",curr_input-1);
+    printf("init_objects_inputs(%u)\n",curr_input-1);
 
-    // ajouter ici pour les entrées d'autres objets  (sequencers etc)
+    // ajouter ici les entrées d'autres objets
     
     if(curr_input!=TOTAL_INPUTS_ID_REAL){system_error("input count",curr_input);}      // short message: it is drawn on the display
 
@@ -631,12 +634,12 @@ void objects_table_init()
     if(!init_objects_outputs()){system_error("_init_objects_outputs");}
 }
 
-void __not_in_flash_func(connect_input)(uint16_t input_id, uint16_t output_id)     // add input_id at end of output_id_chain * setup ctl_input_srce[input_id] to output_id
+void __not_in_flash_func(connect_input)(uint16_t input_id, uint16_t output_id)     // adds input_id at the end of the chain of output_id and sets ctl_input_srce[input_id] to output_id
 {
     uint32_t f = spin_lock_blocking(inputs_id__lock);
 
-    // link init only (norm/shft/trig/tlev update by menu_mapping)
-    // make sure chain ends here
+    // the link only: shift, trigger mode and trigger level are set by the mapping menu
+    // the chain ends with this input
     printf("\nctl_output_id_chain[%u]=%i ",output_id,ctl_output_id_chain[output_id]);
     ctl_input_id_chain[input_id] = NO_LINK;
 
@@ -719,13 +722,12 @@ void __not_in_flash_func(disconnect_input)(uint16_t input_id, uint16_t output_id
     spin_unlock(inputs_id__lock, f);
 }
 
-void __not_in_flash_func(update_inputs)(int16_t id,int16_t valeur)  // inputs update with valeur (any object output)
-                                                                    // valeur est la valeur linéaire à atténuer sur 16 bits recadrée selon le type d'entrée
-                                                                    // id numéro unique de l'input donne accès à toutes ses caractéristiques
-                                                                    //  le ptr dans ctl_input_id_chain de l'id suivant recevant la meme output/valeur
-                                                                    //  la valeur du coder associé
-                                                                    //  le type d'entrée via ctl_input_update_type
-                                                                    //  la valeur précédente de l'entrée via ctl_input_val
+void __not_in_flash_func(update_inputs)(int16_t id,int16_t valeur)  // met à jour toutes les entrées connectées à une même sortie, avec valeur (la sortie de l'objet)
+                                                                    // valeur arrive brute (16 bits signés) : le recadrage (décalage) et l'atténuation sont faits par la fonction setxxxxyyyy de l'objet
+                                                                    // id : la première entrée de la chaine (ctl_output_id_chain[sortie]) ; pour chaque entrée :
+                                                                    //  la valeur est rangée dans ctl_input_val (la précédente sert à détecter le passage du seuil de déclenchement)
+                                                                    //  ctl_input_update_type choisit le calcul (case) ; ctl_input_object donne le numéro de l'objet
+                                                                    //  ctl_input_id_chain donne l'entrée suivante connectée à la même sortie
 {
 //uint32_t ints = save_and_disable_interrupts();gpio_put(TST_PIN,1);
 
@@ -758,7 +760,7 @@ void __not_in_flash_func(update_inputs)(int16_t id,int16_t valeur)  // inputs up
                 case REV_D__ :                                                          // decay time, brightness, return: setRevb computes all three
                 case REV_S__ :
                 case REV_R__ :  setRevb(object);break;                     
-                case LFO_FREQ:  setLfosFrequency(object);break;                         // 8k max VCES_MAX_FREQ_CODERS ; att 0-255 
+                case LFO_FREQ:  setLfosFrequency(object);break;                         // code 0..LFOS_MAX_FREQ_CODERS ; att 0..MAX_ATT_CODER_VAL
                 case LFO_CRA :  setLfosCycleR(object); break;
                 case A_ATTACK:  setAdsrDur(object,ADSR_ATT);break;
                 case A_DECAY :  setAdsrDur(object,ADSR_DEC);break;
@@ -790,9 +792,7 @@ void __not_in_flash_func(update_inputs)(int16_t id,int16_t valeur)  // inputs up
                 case LFM____ :  {                                // lfm #
                                 setLfm(object);
                                 }break;
-                case SEQ_LEV :  {
-
-                                }break;
+                case SEQ_LEV :  setSeqGain(object);break;                               // general gain of the sequencer
                 case SEQ_C_L :  {
 
                                 }break;

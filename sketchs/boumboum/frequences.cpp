@@ -52,6 +52,7 @@ static int32_t voiceTmp[SAMPLES_PER_BUFFER];                   // mono signal of
 extern volatile uint32_t millisCounter;
 
 extern uint16_t amplLevel[];
+extern int16_t  genSynthLevel;                  // general level of the synth (0..0x7fff), defined in sound_level_management.cpp
 extern uint16_t waveLevel[WAVE_LEVEL_STEPS];    // wave amplitude of each step (0..0x7fff), defined in sound_level_management.cpp
 
 volatile uint32_t i2sUnderruns=0;               // number of times both i2s buffers were free at once: the DMA ran out of data (audible glitch)
@@ -298,7 +299,7 @@ uint16_t __not_in_flash_func(calcLfoCoderFreq)(float freq)       // lfo frequenc
 // base coder + attenuated control input, clamped to [lo,hi]: the one formula for every control input
 int32_t __not_in_flash_func(ctlCombine)(int32_t coder,int32_t att,int16_t input,uint8_t inShift,int32_t lo,int32_t hi)
 {
-    int32_t v = coder + (((int32_t)(input >> inShift) * att) >> MAX_CTL_ATT_SHIFT);
+    int32_t v = coder + (((int32_t)(input >> inShift) * att) >> MAX_ATT_CODER_SHIFT);
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
@@ -423,7 +424,7 @@ void __not_in_flash_func(setVoiceFilter)(Voice* v, int16_t coderFilterF, int16_t
 
 void filtersInit(uint8_t v)
 {
-    setVoiceFilter(&voices[v], (int16_t)FILTER_CODE_MAX, 0, MAX_CTL_ATT, 0, 0);   // cutoff wide open, no resonance, unity input gain
+    setVoiceFilter(&voices[v], (int16_t)FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0);   // cutoff wide open, no resonance, unity input gain
     memset(voices[v].filter.z, 0, sizeof(voices[v].filter.z));
 }
 
@@ -543,7 +544,7 @@ void __not_in_flash_func(setLfosFrCoders)(uint8_t lfo, uint16_t coderFreq, uint1
 void __not_in_flash_func(setLfosCycleR)(uint8_t lfo)
 {
     const int16_t valeur = ctl_input_val[lfo_ctl_input_id[lfo][LCR_]];
-    lfosCycleR[lfo]=(uint16_t)(lfosCoderCycleR[lfo]+(((valeur>>9)*lfosCoderCycleRAtt[lfo])>>MAX_CTL_ATT_SHIFT));    // base + attenuated input (shift 9: one whole turn with a full-scale input) ; read as &63 by lfosHandler
+    lfosCycleR[lfo]=(uint16_t)(lfosCoderCycleR[lfo]+(((valeur>>9)*lfosCoderCycleRAtt[lfo])>>MAX_ATT_CODER_SHIFT));    // base + attenuated input (shift 9: one whole turn with a full-scale input) ; read as &63 by lfosHandler
 }*/
 // compute only: the cycle ratio from the stored coders and the stored value of the input
 void __not_in_flash_func(setLfosCycleR)(uint8_t lfo)
@@ -969,7 +970,7 @@ gpio_put(TST_PIN,1);
 // filter: two state-variable sections in cascade (Butterworth 4th order), coefficients refreshed every sub-block
     int32_t s0 = v->filter.z[0], s1 = v->filter.z[1], s2 = v->filter.z[2], s3 = v->filter.z[3];    // integrator states of section 1 and section 2
     int32_t levEnd = v->coderFilterLevAtt;                                // input attenuator: ramps from its value at the end of the previous buffer
-    if (levEnd > MAX_CTL_ATT) levEnd = MAX_CTL_ATT;
+    if (levEnd > MAX_ATT_CODER_VAL) levEnd = MAX_ATT_CODER_VAL;
     if (levEnd < 0)           levEnd = 0;
     const int32_t levFrom  = first ? levEnd : levLast[voiceNum];
     const int32_t attInc = (levEnd - levFrom) << (22 - GEN_RAMP_SHIFT);   // per-sample step, Q22
@@ -1134,6 +1135,46 @@ void envLogDump()                                       // call it from the main
     envLogDone=false;                                   // the next envelope can be logged
 }
 
+// ---- general level of the synth (setSynthLevel, sound_level_management.cpp): applied to the whole mix, after the echo and the reverb ----
+// one pass over the buffer ; the level ramps over the buffer, from the value reached at the end of the previous buffer to genSynthLevel: no step, no click
+// the level never exceeds 0x7fff / 32768 (less than 1): the product cannot overflow, no limiter is needed
+// left = right everywhere in the mix (voices, echo, reverb): one product per pair of samples, copied to both channels (to change if the mix becomes stereo)
+
+static int32_t synthLevelLast = -1;                     // level reached at the end of the previous buffer (-1: first buffer, no ramp)
+
+#ifdef TEST_SYNTH_LEVEL
+volatile uint32_t synthLevelTimeSum = 0;                // time spent in the level loop, us (test_synth_level, tests.cpp)
+volatile uint32_t synthLevelTimeMax = 0;                // longest pass, us
+volatile uint32_t synthLevelCalls   = 0;                // buffers processed
+#endif
+
+static void __not_in_flash_func(synthLevelApply)(int32_t* vBuffer)
+{
+#ifdef TEST_SYNTH_LEVEL
+    const uint32_t t0 = time_us_32();
+#endif
+    const int32_t levEnd  = genSynthLevel;                                      // read once per buffer
+    const int32_t levFrom = (synthLevelLast < 0) ? levEnd : synthLevelLast;
+    synthLevelLast = levEnd;
+
+    const int32_t levInc = levEnd - levFrom;                                    // per sample, on the scale of levAcc
+    int32_t       levAcc = levFrom << GEN_RAMP_SHIFT;                           // level << 9: reaches levEnd << 9 at the last sample
+    int32_t*      vb     = vBuffer;
+    for (uint32_t i = 0; i < SAMPLES_PER_BUFFER; i++) {
+        levAcc += levInc;
+        const int32_t y = smmulr(vb[0], levAcc << (16 - GEN_RAMP_SHIFT)) << 1;  // vb * level / 32768: smmulr gives vb * (level << 16) / 2^32, hence the << 1
+        vb[0] = y;
+        vb[1] = y;
+        vb += 2;
+    }
+#ifdef TEST_SYNTH_LEVEL
+    const uint32_t dt = time_us_32() - t0;
+    synthLevelTimeSum += dt;
+    if (dt > synthLevelTimeMax) synthLevelTimeMax = dt;
+    synthLevelCalls++;
+#endif
+}
+
 void __not_in_flash_func(fillVoiceBuffer)(int32_t* vBuffer, Voice* voices, uint8_t bufNum)
 {
     blank_(vBuffer,SAMPLES_PER_BUFFER*2*4,0x00);   // env 12uS
@@ -1149,6 +1190,7 @@ void __not_in_flash_func(fillVoiceBuffer)(int32_t* vBuffer, Voice* voices, uint8
 gpio_put(TST_PIN,1);    
     echoProcess(vBuffer);                          // echo of the voices that send to it, added to the mix
     revbProcess(vBuffer);
+    synthLevelApply(vBuffer);                      // general level of the synth, on the whole mix
 gpio_put(TST_PIN,0);    
     //clickCheck(vBuffer);                           // debug: remove when done
     //envLogPush(vBuffer,voices);                    // debug: remove when done
@@ -1183,4 +1225,4 @@ void dmaDiags(uint8_t dma){
        dma_hw->ch[i2s_dma_chan1].transfer_count,
        dma_hw->ch[i2s_dma_chan1].read_addr);
 
-}*/
+}*/

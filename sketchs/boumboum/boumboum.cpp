@@ -39,6 +39,7 @@ extern volatile bool codersTB[CODER_NB];
 #define MENU0_CODER_NB 1
 volatile int16_t menu0Coders[CODER_NB]={0};         // [0] curr input nb
 uint16_t menu0MaxCoders[CODER_NB]={MENU0_NB-1};
+uint16_t* menu0Var[CODER_NB];                           // every element nullptr, except the general level coders (set by coders_for_menu)
 
 extern const char menu0_names[][MENU_NAME_LEN];
 
@@ -51,7 +52,7 @@ extern const char menu0_names[][MENU_NAME_LEN];
 
 #define VCE_VAR_F_NB (1+5)                              // voices frequencies menu
 volatile int16_t menuVcesCodersF[CODER_NB];             // [0] curr input nb ; [1] freq ; [2] rc ; [3] freq att ; [4] rc att ; [5] gain coder
-uint16_t menuMaxVcesCodersF[CODER_NB]={MAX_VOICES-1,VCES_MAX_FREQ_CODERS,MAXCODER_RC,MAX_CTL_ATT,MAX_CTL_ATT,MAX_16B_LINEAR_VALUE-1,0};
+uint16_t menuMaxVcesCodersF[CODER_NB]={MAX_VOICES-1,VCES_MAX_FREQ_CODERS,MAXCODER_RC,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_16B_LINEAR_VALUE-1,0};
 uint16_t* vcesVarF[CODER_NB];                           // inits dans menu.cpp ; les éléments inutilisés sont nullptr 
 
 #define VCE_VAR_M_NB (1+6)                              // voices ampl menu : 6 waves
@@ -61,22 +62,22 @@ uint16_t* vcesVarM[CODER_NB];                           // inits dans menu.cpp ;
 
 #define VCE_VAR_E_NB (1+6)                              // voices effects menu : echo + echo att + revb + revb att + gen + gen att
 volatile int16_t menuVcesCodersE[CODER_NB];             // [0] curr input nb ; [1] echo ; [2] echo_att ; [3] revb ; [4] revbAtt ; [5] gen ; [6] gen_att
-uint16_t menuMaxVcesCodersE[CODER_NB]={MAX_VOICES-1,WAVE_LEVEL_STEPS-1,MAX_CTL_ATT,WAVE_LEVEL_STEPS-1,MAX_CTL_ATT,WAVE_LEVEL_STEPS-1,MAX_CTL_ATT};
+uint16_t menuMaxVcesCodersE[CODER_NB]={MAX_VOICES-1,WAVE_LEVEL_STEPS-1,MAX_ATT_CODER_VAL,WAVE_LEVEL_STEPS-1,MAX_ATT_CODER_VAL,WAVE_LEVEL_STEPS-1,MAX_ATT_CODER_VAL};
 uint16_t* vcesVarE[CODER_NB];                           // inits dans menu.cpp ; les éléments inutilisés sont nullptr
 
 #define VCE_VAR_T_NB (1+6)                              // voices attenuators menu
 volatile int16_t menuVcesCodersT[CODER_NB];             // [0] curr input nb ; [1] sin att ; [2] tri att etc (saw,sqr,wh,pnk)
-uint16_t menuMaxVcesCodersT[CODER_NB]={MAX_VOICES-1,MAX_CTL_ATT,MAX_CTL_ATT,MAX_CTL_ATT,MAX_CTL_ATT,MAX_CTL_ATT,MAX_CTL_ATT,MAX_CTL_ATT};
+uint16_t menuMaxVcesCodersT[CODER_NB]={MAX_VOICES-1,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL};
 uint16_t* vcesVarT[CODER_NB];                           // inits dans menu.cpp ; les éléments inutilisés sont nullptr 
 
 #define VCE_VAR_FI_NB (1+5)                             // voices filter menu
 volatile int16_t menuVcesCodersFi[CODER_NB];            // [0] curr input nb ; [1] freq ; [2] freq att ; [3] inp att ; [4] res ; [5] res att
-uint16_t menuMaxVcesCodersFi[CODER_NB]={MAX_VOICES-1,VCES_MAX_FREQ_CODERS,MAX_CTL_ATT-1,MAX_CTL_ATT-1,MAX_CTL_ATT-1,MAX_CTL_ATT-1,0,0};
+uint16_t menuMaxVcesCodersFi[CODER_NB]={MAX_VOICES-1,VCES_MAX_FREQ_CODERS,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_CODER_VAL,MAX_ATT_CODER_VAL,0,0};
 uint16_t* vcesVarFi[CODER_NB];                          // inits dans menu.cpp ; les éléments inutilisés sont nullptr 
 
 #define LFO_VAR_NB (1+4)
 volatile int16_t menuLfosCoders[CODER_NB];              // [0] curr input nb ; [1] freq ; [2] cr ; [3] att freq ; [4] att cr
-uint16_t menuMaxLfosCoders[CODER_NB]={MAX_LFO-1,LFOS_MAX_FREQ_CODERS,MAXCODER_RC,MAX_CTL_ATT,MAX_CTL_ATT,0,0,0};
+uint16_t menuMaxLfosCoders[CODER_NB]={MAX_LFO-1,LFOS_MAX_FREQ_CODERS,MAXCODER_RC,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,0,0,0};
 uint16_t* lfosVar[CODER_NB];                            // inits dans menu.cpp ; les éléments inutilisés sont nullptr                
 
 #define ADSR_VAR_NB (1+5)
@@ -86,43 +87,31 @@ uint16_t* adsrVar[CODER_NB];                            // inits dans menu.cpp ;
 
 #define LFM_VAR_NB (1+4)                         
 volatile int16_t menuLfmCoders[CODER_NB];               // [0] curr input nb ; [1] inp0 ; [2] inp0 att ; [3] inp1 ; [4] inp1 att
-uint16_t menuMaxLfmCoders[CODER_NB]={MAX_LFM-1,MAX_CTL_ATT-1,MAX_CTL_ATT-1,MAX_CTL_ATT-1,MAX_CTL_ATT-1,MAX_CTL_ATT-1,MAX_CTL_ATT-1,MAX_CTL_ATT-1};
+uint16_t menuMaxLfmCoders[CODER_NB]={MAX_LFM-1,MAX_CODER_VAL,MAX_ATT_CODER_VAL,MAX_CODER_VAL,MAX_ATT_CODER_VAL,MAX_CODER_VAL,MAX_ATT_CODER_VAL,MAX_CODER_VAL,MAX_ATT_CODER_VAL};
 uint16_t* lfmVar[CODER_NB];                             // inits dans menu.cpp ; les éléments inutilisés sont nullptr
 
 #define ECH_VAR_NB (1+6)
 volatile int16_t menuEchoCoders[CODER_NB];              // [0] curr input nb ; [1] dur ; [2] dur ret ; [3] inj ; [4] inj ret ; [5] ret ; [6] att ret
-uint16_t menuMaxEchoCoders[CODER_NB]={MAX_ECHO-1,DUR_ECH_NB-1,MAX_CTL_ATT,ECHO_INJ_STEPS-1,MAX_CTL_ATT,WAVE_LEVEL_STEPS-1,MAX_CTL_ATT-1,0};
+uint16_t menuMaxEchoCoders[CODER_NB]={MAX_ECHO-1,DUR_ECH_NB-1,MAX_ATT_CODER_VAL,ECHO_INJ_STEPS-1,MAX_ATT_CODER_VAL,WAVE_LEVEL_STEPS-1,MAX_ATT_CODER_VAL,0};
 uint16_t* echoVar[CODER_NB];                            // inits dans menu.cpp ; les éléments inutilisés sont nullptr 
 
 #define REVB_VAR_NB (1+6)
 volatile int16_t menuRevbCoders[CODER_NB];              // [0] curr input nb ; [1] dur ; [2] dur ret ; [3] inj ; [4] inj ret ; [5] ret ; [6] att ret
-uint16_t menuMaxRevbCoders[CODER_NB]={MAX_REV-1,DUR_ECH_NB-1,MAX_CTL_ATT,REVB_SHI_STEPS-1,MAX_CTL_ATT,WAVE_LEVEL_STEPS-1,MAX_CTL_ATT-1,0};
+uint16_t menuMaxRevbCoders[CODER_NB]={MAX_REV-1,DUR_ECH_NB-1,MAX_ATT_CODER_VAL,REVB_SHI_STEPS-1,MAX_ATT_CODER_VAL,WAVE_LEVEL_STEPS-1,MAX_ATT_CODER_VAL,0};
 uint16_t* revbVar[CODER_NB];                            // inits dans menu.cpp ; les éléments inutilisés sont nullptr 
 
-#define SEQ_VAR_NB (1+5+12)
-volatile int16_t menuSeqCoders[CODER_NB];               // [0] curr input nb ; [13] GLevAtt ; [14] GLev ; [15] config ; [16] chanNb ; [17] stepNb
-uint16_t menuMaxSeqCoders[CODER_NB]={MAX_SEQ-1,
-                                    SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,
-                                    SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,
-                                    SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,
-                                    MAX_CTL_ATT-1,MAX_CTL_ATT-1,SEQ_MODES_NB-1,SEQ_CHANNEL_NB,SEQ_STEP_NB};
-uint16_t* seqVar[CODER_NB];
+#define SEQ_VAR_NB (1+4)                                // sequencers menu (line = sequencer)
+volatile int16_t menuSeqCoders[CODER_NB];               // [0] sequencer ; [1] level ; [2] level att ; [15] mode (its switch, SUB_MENU_SWITCH: channel menu) ; [16] steps number ; [13] [14] general level
+uint16_t menuMaxSeqCoders[CODER_NB]={MAX_SEQ-1,MAX_CODER_VAL,MAX_ATT_CODER_VAL,0,0,0,0,0,0,0,0,0,0,0,0,SEQ_MODES_NB-1,SEQ_STEP_NB,0};
+uint16_t* seqVar[CODER_NB];                             // inits dans menu.cpp ; les éléments inutilisés sont nullptr
 
-#define CHAN_VAR_NB (1+4+12)
-volatile int16_t menuChanCoders[CODER_NB];               // [0] curr input nb ; [13] GLevAtt ; [14] GLev ; [15] config ; [16] stepsNb ; [1]-[12] stepLev
-uint16_t menuMaxChanCoders[CODER_NB]={MAX_SEQ-1,
-                                    SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,
-                                    SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,
-                                    SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,SEQ_MAX_LEVEL_CODERS,
-                                    MAX_CTL_ATT-1,MAX_CTL_ATT-1};
+#define CHAN_VAR_NB (1+SEQ_SEG_STEPS+1)                 // channel menu of a sequencer (line = channel)
+volatile int16_t menuChanCoders[CODER_NB];              // [0] channel ; [1]-[8] levels of the steps of the current segment (their switches: gates) ; [15] segment ; [13] [14] general level
+uint16_t menuMaxChanCoders[CODER_NB]={SEQ_CHANNEL_NB-1,
+                                    MAX_CODER_VAL,MAX_CODER_VAL,MAX_CODER_VAL,MAX_CODER_VAL,
+                                    MAX_CODER_VAL,MAX_CODER_VAL,MAX_CODER_VAL,MAX_CODER_VAL,
+                                    0,0,0,0,0,0,SEQ_STEP_NB/SEQ_SEG_STEPS-1,0,0};
 uint16_t* chanVar[CODER_NB];
-
-uint8_t recurs_menu(const char* t,const char* menu,uint8_t nb,uint8_t len,uint8_t type,volatile int16_t *menuCoders,volatile bool* codersSw,volatile bool* codersTb,uint16_t* menuMaxCoders,uint16_t** var,uint8_t varNb,uint8_t coderNb,uint8_t line0,uint8_t item){
-    while (item>=0){
-        coders_for_menu(t,(const char*)nullptr,nb,0,type,menuCoders,codersSw,codersTB,menuMaxCoders,var,varNb,coderNb,line0,item);
-    }
-    return item*=-1;
-}
 
 int main() {
 
@@ -154,14 +143,13 @@ while(1){}*/
     //testVoiceInit(3,0);
 
     i2s_start(true);                            // launch sound output
+    muteLedUpdate();                            // mute LED: green
     
     uint8_t menu=1;
-    int8_t seq_chan_num=0;
-    int8_t seq_num=0;
    
     while(1){
 
-        menu=coders_for_menu("boumboum ",(const char*)menu0_names,MENU0_NB,MENU_NAME_LEN,MENU0____,menu0Coders,codersSw,codersTB,menu0MaxCoders,nullptr,0,MENU0_CODER_NB,menu,0);
+        menu=coders_for_menu("boumboum ",(const char*)menu0_names,MENU0_NB,MENU_NAME_LEN,MENU0____,menu0Coders,codersSw,codersTB,menu0MaxCoders,menu0Var,0,MENU0_CODER_NB,menu,0);
 
         switch(menu){
             case VOICES_FR: coders_for_menu("V",(const char*)nullptr,MAX_VOICES,0,VOICES_FR,menuVcesCodersF,codersSw,codersTB,menuMaxVcesCodersF,vcesVarF,VCE_VAR_F_NB,CODER_NB,0,0);break;
@@ -176,11 +164,7 @@ while(1){}*/
             case LMUX_____: coders_for_menu("LM",(const char*)nullptr,MAX_LFM,0,LMUX_____,menuLfmCoders,codersSw,codersTB,menuMaxLfmCoders,lfmVar,LFM_VAR_NB,CODER_NB,0,0);break;            
             case ECHOs____: coders_for_menu("ECHOs",(const char*)nullptr,MAX_ECHO,0,ECHOs____,menuEchoCoders,codersSw,codersTB,menuMaxEchoCoders,echoVar,ECH_VAR_NB,CODER_NB,0,0);break;            
             case REVERb___: coders_for_menu("REVERb",(const char*)nullptr,MAX_REV,0,REVERb___,menuRevbCoders,codersSw,codersTB,menuMaxRevbCoders,revbVar,REVB_VAR_NB,CODER_NB,0,0);break;             
-            //case SEQ______: coders_for_sequencer(menuSeqCoders,codersSw,codersTB,menuMaxSeqCoders,seqVar,SEQ_VAR_NB);break;
-            case SEQ______: {
-                            recurs_menu("SEQUENCER",(const char*)nullptr,MAX_SEQ,0,SEQ______,menuSeqCoders,codersSw,codersTB,menuMaxSeqCoders,seqVar,SEQ_VAR_NB,CODER_NB,0,seq_num);
-                            }
-                            break;
+            case SEQ______: coders_for_menu("SEQ",(const char*)nullptr,MAX_SEQ,0,SEQ______,menuSeqCoders,codersSw,codersTB,menuMaxSeqCoders,seqVar,SEQ_VAR_NB,CODER_NB,0,0);break;
             case MAPPING__: coders_for_mapping();break;
 
             default:break;

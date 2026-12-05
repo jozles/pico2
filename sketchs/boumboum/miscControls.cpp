@@ -479,7 +479,7 @@ void __not_in_flash_func(setLfm)(uint8_t lfm)
     // ---- general gain: base coder + attenuated input 0 ----
     lfmGenAttValue[lfm] =                                                   // lfmGen int32 ; lfmCoder uint16 ; input value int16 ; lfmCoderAtt uint16
         (lfmCoder[0][lfm]<<CODER_BASE_SHIFT) +
-        ((ctl_input_val[lfm_ctl_input_id[0][lfm]] * lfmCoderAtt[0][lfm]) >> MAX_CTL_ATT_SHIFT);
+        ((ctl_input_val[lfm_ctl_input_id[0][lfm]] * lfmCoderAtt[0][lfm]) >> MAX_ATT_CODER_SHIFT);
 
     // ---- base coders sum of the inputs 1-3 ----
     // (worst case 3 * 0xff << 7 = 0x017e80)
@@ -490,7 +490,7 @@ void __not_in_flash_func(setLfm)(uint8_t lfm)
     // (worst case: 3 * 0x7fff * 0xff = 0x017e7d03, it fits in 32 bits)
     int32_t v1 = ((int32_t)ctl_input_val[lfm_ctl_input_id[1][lfm]] * lfmCoderAtt[1][lfm]
                 + (int32_t)ctl_input_val[lfm_ctl_input_id[2][lfm]] * lfmCoderAtt[2][lfm]
-                + (int32_t)ctl_input_val[lfm_ctl_input_id[3][lfm]] * lfmCoderAtt[3][lfm]) >> MAX_CTL_ATT_SHIFT;
+                + (int32_t)ctl_input_val[lfm_ctl_input_id[3][lfm]] * lfmCoderAtt[3][lfm]) >> MAX_ATT_CODER_SHIFT;
 
     // ---- intermediate value, clipped to 16 bits ----
     int32_t iv = v0 + v1;
@@ -688,7 +688,7 @@ static inline int32_t echoLevel(int32_t coder, int32_t att, int16_t input)
 {
     if (coder < 0) coder = 0;
     if (coder > WAVE_LEVEL_STEPS - 1) coder = WAVE_LEVEL_STEPS - 1;
-    int32_t v = (int32_t)echoLevelTab[coder] + (((int32_t)input * att) >> MAX_CTL_ATT_SHIFT);
+    int32_t v = (int32_t)echoLevelTab[coder] + (((int32_t)input * att) >> MAX_ATT_CODER_SHIFT);
     if (v < 0) v = 0;
     if (v > 32767) v = 32767;
     return v;
@@ -1121,4 +1121,4 @@ void effectsReport()
                vc->echoLevel, vc->coderEcho, vc->coderEchoAtt, ctl_input_val[vc->voice_ctl_input_id[VECH]],
                vc->revbLevel, vc->coderReverb, vc->coderReverbAtt, ctl_input_val[vc->voice_ctl_input_id[VREV]]);
     }
-}
+}

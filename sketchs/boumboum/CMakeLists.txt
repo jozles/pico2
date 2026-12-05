@@ -72,7 +72,7 @@ add_executable(boumboum
 	def/lfos_outputs_names.def
 	def/vces_outputs_names.def
 	def/tbut_outputs_names.def
-	def/norm_types.def
+	def/update_types.def
 	def/lfm_inputs_names.def
 	def/lfm_outputs_names.def
 	def/objects.def
@@ -123,7 +123,8 @@ target_link_libraries(boumboum
 # Add the standard include files to the build
 target_include_directories(boumboum PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
-        ${CMAKE_CURRENT_LIST_DIR}/def		
+        ${CMAKE_CURRENT_LIST_DIR}/def
+		"D:/data/esp32/sketchs/esp_lcd_synthe/main"
 )
 
 target_compile_options(boumboum PRIVATE -fstack-usage)

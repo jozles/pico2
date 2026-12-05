@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include "pico/stdlib.h"
 #include "const.h"
 #include "coder.h"
@@ -13,6 +14,7 @@
 #include "bb_i2s.h"
 #include "input_tables_management.h"
 #include "sound_level_management.h"
+#include "sequencer.h"
 #include "hardware/sync.h"
 #include "tests.h"
 #include "screen.h"
@@ -113,7 +115,7 @@ uint16_t tempVceCoderNsP[MAX_VOICES];
 uint16_t tempVceCoderNsPAtt[MAX_VOICES];
 extern volatile int16_t menuVcesCodersNs[];
 
-extern uint16_t adsrCoderAtt[MAX_ADSR];                      // current lfo freq
+extern uint16_t adsrCoderAtt[MAX_ADSR];                      // attack duration coder
 extern uint16_t adsrCoderDec[MAX_ADSR];
 extern uint16_t adsrCoderSus[MAX_ADSR];
 extern uint16_t adsrCoderRel[MAX_ADSR];
@@ -160,7 +162,7 @@ extern uint16_t revbCoderRetAtt[MAX_REV];
 extern volatile int16_t menuRevbCoders[];
 extern uint16_t* revbVar[];
 
-volatile bool codersSw[CODER_NB];                           // coder it handler scans all physical coders
+volatile bool codersSw[CODER_NB];                           // the coder IRQ handler scans all the physical coders
 volatile bool codersTB[CODER_NB];                           // coder it handler scans all touchButtons
 extern volatile bool* coderTouchB;
 //bool oldCTB[CODER_NB];
@@ -169,46 +171,69 @@ extern uint16_t seqCoderGLev[MAX_SEQ];
 extern uint16_t seqCoderGLevAtt[MAX_SEQ];
 extern uint16_t seqCoderMode[MAX_SEQ];
 extern uint16_t seqCoderStepsNb[MAX_SEQ];
-extern uint16_t seqCoderStepLev[MAX_SEQ][SEQ_CHANNEL_NB][SEQ_STEP_NB];
+extern uint16_t seqCoderStepLev[MAX_SEQ][SEQ_STEP_NB][SEQ_CHANNEL_NB];
 extern volatile int16_t menuSeqCoders[];
 extern uint16_t* seqVar[];
 extern uint8_t seqMode[];
+extern uint8_t seqStepsNb[];
 extern uint8_t seqCtl[MAX_SEQ];
+extern uint8_t seqStepCtl[MAX_SEQ][SEQ_STEP_NB][SEQ_CHANNEL_NB];
+
+extern volatile int16_t menuChanCoders[];                   // channel menu of a sequencer (boumboum.cpp)
+extern uint16_t menuMaxChanCoders[];
+extern uint16_t* chanVar[];
+
+uint8_t menuLevel=0;                                        // depth of the menus: +1 at every entry in coders_for_menu, -1 at every exit (1: first-level menu)
+
+extern uint16_t genSynthLevelCoder;                         // general level of the synth (sound_level_management.cpp)
+extern uint16_t genSynthLevelAttCoder;
+extern int16_t  genSynthLevel;
 
 // sequencer
-// the sequencer choice is made with the menu button always active ; pressing it go back to general menu
-// the sequencer # general level is made with the coder SEQ_CODER_GLEV ;
-// the sequencer # general level att is made with the coder SEQ_CODER_GLEV_ATT ;
-// the channel choice is made with the coder SEQ_CODER_CHANNEL ; 
-// the ative step number choice is made with SEQ_CODER_STEP_NB ; pressing it follow the validation rules (see below)
-// the sequencer config choice is made with SEQ_CODER_CONFIG ; pressing it follow the validation rules (see below)
-// the channel start/stop is made by pressing SEQ_CODER_CHANNEL ;
-// validation rules : initialy pressing the coder is needed to validate the entry ; 
-//      pressing while the entry is not modified go to direct entry : no validation needed ; pressing again go back to validation mode
+// sequencers menu (one line per sequencer):
+//      coder 0: choice of the sequencer ; its switch goes back to the general menu
+//      coders SEQGLEV and SEQGLEVATT: general level of the sequencer and attenuator of its level input
+//      coder SEQMODE: mode (Seq_modes, const.h)
+//      coder SEQSTEPSNB: number of steps
+//      switch SUB_MENU_SWITCH (the switch of the mode coder): opens the channel menu of the line
+//      switch SEQ_START_STOP_SW: start / stop of the sequencer (# running, _ stopped, after its number) ; switch SEQ_RESET_SW: reset of its counter (to come)
+// channel menu (one line per channel): coder 0 chooses the channel, its switch goes back to the sequencers menu ;
+//      coders CHANSTEP0..7: levels of the 8 steps of the current segment, their switches turn the gates of the steps on and off ;
+//      coder CHANSEG: current segment of the channel
+//      line: channel, segment, then for every step its level and its gate (red triangle: active)
+// in both menus, GLCODER and GLCODERATT set the general level of the synth, as in every menu
 
 
-uint8_t curSeq=0;
-uint8_t curSeqChannel[MAX_SEQ];
-uint8_t curSeqSegment[MAX_SEQ][SEQ_CHANNEL_NB];
-bool    curSeqStepValid[MAX_SEQ];
-uint8_t curSeqStepCapture[MAX_SEQ];
-bool    curSeqConfValid[MAX_SEQ];
-uint8_t curSeqConfCapture[MAX_SEQ];
+uint8_t  curSeq=0;
+uint8_t  curSeqChannel[MAX_SEQ];
+uint16_t curSeqSegment[MAX_SEQ][SEQ_CHANNEL_NB];            // current segment of every channel (uint16_t: a menu var table can point at it)
 
 void seqMenuInit()
 {
     curSeq=0;
     for(uint8_t s=0;s<MAX_SEQ;s++){
         curSeqChannel[s]=0;
-        curSeqStepValid[s];
-        curSeqStepCapture[s]=0;
-        curSeqConfValid[s]=false;
-        curSeqConfCapture[s]=0;
         for(uint8_t c=0;c<SEQ_CHANNEL_NB;c++){
             curSeqSegment[s][c]=0;
         }
     }
 }
+
+#ifndef ST7789
+// pictogram of every mode, in the order of Seq_modes (index = seqMode): LNK_ICON_FLAG + pictogram number, the pictograms being loaded
+// in the ESP as numbers SEQ_PICTO_FIRST + mode by setup() ; in a text, preceded by LNK_ICON_MIDDLE
+char pictos[SEQ_MODES_NB]={        
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_UP_FR),
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_DOWN_FR),
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_UD_FR),
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_UP_OW),
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_DOWN_OW),
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_UD_OW),
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_DU_OW),
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_RND_FR),
+    LNK_ICON_CODE(SEQ_PICTO_FIRST+SEQM_RND_OW)
+};
+#endif
 
 // mapping
 
@@ -224,7 +249,7 @@ extern bool i2s_running;
 
 // menu
 
-#define SWIGNORE 1000
+#define SWIGNORE 500                        // ms: delay between two switches taken into account
 uint32_t swIgnore=millisCounter;
 uint32_t tbIgnore=millisCounter+1;  // décale swIgnore/tbIgnore
 
@@ -317,7 +342,7 @@ enum EchoCoders {        // coders pour menu echo
      ECHORETATT
 };
 
-enum RevbCoders {        // coders pour menu echo
+enum RevbCoders {        // coders pour menu reverb
      REVBMENU,
      REVBDUR,
      REVBDURATT,
@@ -327,14 +352,20 @@ enum RevbCoders {        // coders pour menu echo
      REVBRETATT
 };
 
-enum SeqCoders {        // coders pour menu sequencers
-     SEQMENU,
-     SEQGLEV,
-     SEQGLEVATT,
-     SEQMODE,
-     SEQSTEPSNB,
-     SEQCHAN_NB
+enum SeqCoders {        // coders pour menu sequencers (line = sequencer)
+     SEQMENU=0,
+     SEQGLEV=1,
+     SEQGLEVATT=2,
+     SEQMODE=15,
+     SEQSTEPSNB=16
 };
+
+enum ChanCoders {       // coders pour menu canal d'un sequencer (line = channel)
+     CHANMENU=0,
+     CHANSTEP0=1,           // CHANSTEP0..CHANSTEP0+SEQ_SEG_STEPS-1: levels of the steps of the current segment ; their switches: gates
+     CHANSEG=15             // current segment of the channel (its switch is SUB_MENU_SWITCH: no effect in a sub-menu)
+};
+static_assert(CHANSTEP0+SEQ_SEG_STEPS-1 < GLCODERATT, "the step coders of the channel menu must not reach the general level coders");
 
 // ****** inits ******
 
@@ -399,6 +430,7 @@ void menus_init(){
         lfmVar[c]=nullptr;
         echoVar[c]=nullptr;
         revbVar[c]=nullptr;
+        seqVar[c]=nullptr;
     }
     
     // pour chaque menu : 
@@ -524,7 +556,7 @@ void menus_init(){
     for(uint8_t c=0;c<CODER_NB;c++){menuLfmCoders[c]=0;}        
     for(uint8_t in=0;in<LFM_INPUTS_NB;in++){
         for(uint8_t l=0;l<MAX_LFM;l++){
-            tempLfmCoders[in*2][l]=lfmCoder[in][l];         //>>(sizeof(lfmCoder[0][0])*8-MAX_CTL_ATT_SHIFT-1);
+            tempLfmCoders[in*2][l]=lfmCoder[in][l];         //>>(sizeof(lfmCoder[0][0])*8-MAX_ATT_CODER_SHIFT-1);
             tempLfmCoders[in*2+1][l]=lfmCoderAtt[in][l];
         }   
         lfmVar[in*2]=tempLfmCoders[in*2];            // inputs data ptr
@@ -533,7 +565,7 @@ void menus_init(){
         menuLfmCoders[in*2+2]=tempLfmCoders[in*2+1][0];  // attenuator of input in, mux 0
     }                         
     
-    // ***  Sequencer  ****
+    // ***  Sequencer  ****  (line = sequencer)
     seqVar[SEQGLEV-1]=seqCoderGLev;                     // seqVar[0]
     seqVar[SEQGLEVATT-1]=seqCoderGLevAtt;               // seqVar[1]
     seqVar[SEQMODE-1]=seqCoderMode;
@@ -543,33 +575,43 @@ void menus_init(){
     menuSeqCoders[SEQGLEVATT]=seqCoderGLevAtt[0];
     menuSeqCoders[SEQMODE]=seqCoderMode[0];
     menuSeqCoders[SEQSTEPSNB]=seqCoderStepsNb[0];
-    for(uint8_t c=0;c<SEQ_CHANNEL_NB;c++){
-        for(uint8_t s=0;s<SEQ_STEP_NB;s++){
-            menuSeqCoders[s+1]=seqCoderStepLev[0][c][s];
-        }
-    }
 
     //disp_lfm(255,(char*)"menu_Init");
 
     // *** tbut ***
-    if(i2s_start){tbut[MUTE_TBUT]=true;}
     for(uint8_t b=0;b<MAX_TBUT;b++){
         oldTbut[b]=tbut[b];
     }
 
     // *** leds ***
     for(uint8_t l=0;l<TB_LEDS_NB;l++){
-        tbLeds[l]=((oldTbut[l]*3)<<5)|WS_COL_GREEN;;
+        tbLeds[l]=((oldTbut[l]?TB_LED_STRONG:TB_LED_WEAK)<<5)|WS_COL_GREEN;
         tbLedsMask[l]=true;
     }
 
     setWsLeds(tbLeds,TB_LEDS_POS,TB_LEDS_NB,tbLedsMask);
+    muteLedUpdate();                                    // red until i2s_start(true) (main), then green
         
     mappingCoders[0]=0; // ligne 0
     printf(" end\n"); 
 }
 
+// ****** touch button LEDs ******
+// LED of the mute touch button: strong red while the sound is off, strong green while it runs (it follows i2s_running, whatever the state of the touch button)
+void muteLedUpdate()
+{
+    tbLeds[MUTE_TBUT]=(TB_LED_STRONG<<5)|(i2s_running?WS_COL_GREEN:WS_COL_RED);
+    setWsLeds(tbLeds+MUTE_TBUT,TB_LEDS_POS+MUTE_TBUT,1,tbLedsMask);
+}
+
 // ****** display title ******
+// general level of the synth for the title line: coder and dB (" (128)-6dB")
+static void synthLevelStr(char* s,uint8_t len)
+{
+    const int32_t lev=(genSynthLevel>0)?genSynthLevel:1;          // level 0: the dB of the smallest level (-90dB) instead of -inf
+    snprintf(s,len," (%u)%ddB",genSynthLevelCoder,(int)lroundf(20.0f*log10f((float)lev/32768.0f)));
+}
+
 void title_dsp(const char* title,uint8_t item,uint8_t type,float v0, int32_t v1, int32_t v2){
 
     char onoff[2]={'O','I'};
@@ -588,9 +630,17 @@ void title_dsp(const char* title,uint8_t item,uint8_t type,float v0, int32_t v1,
                        snprintf(buf2,LINE_LEN,"%u %u %u %+u %u",adsrCoderAtt[item],adsrCoderDec[item],adsrCoderSus[item],adsrCoderRel[item],adsrCoderLev[item]);break;
         case ECHOs____:snprintf(buf,LINE_LEN,"%s%u %c%c",title,item,onoff[i2s_running],onoff[tb7]);break;
         case REVERb___:snprintf(buf,LINE_LEN,"%s%u %c%c",title,item,onoff[i2s_running],onoff[tb7]);break;
-        case SEQ______:snprintf(buf,LINE_LEN,"%s:%u %u %u",title,item,seqCoderGLev[0],seqCoderGLevAtt[0]);break;       
-        default:snprintf(buf,LINE_LEN,"%s %u %c%c   ",title,type,onoff[i2s_running],onoff[tb7]);break;
+        case SEQ______:snprintf(buf,LINE_LEN,"%s:%u %u %u %c%c",title,item,seqCoderGLev[item],seqCoderGLevAtt[item],onoff[i2s_running],onoff[tb7]);break;
+        case SEQCHAN__:snprintf(buf,LINE_LEN,"%s:%u S%u %c%c",title,item,curSeq,onoff[i2s_running],onoff[tb7]);break;      // channel, sequencer
+        default:snprintf(buf,LINE_LEN,"%s %u %c%c",title,type,onoff[i2s_running],onoff[tb7]);break;
     }        
+    char lev[16];                                       // general level of the synth, after the 2 booleans
+    synthLevelStr(lev,sizeof(lev));
+    size_t n=strlen(buf);
+    snprintf(buf+n,LINE_LEN-n,"%s",lev);
+    n=strlen(buf);
+    memset(buf+n,' ',LINE_LEN-1-n);                     // padded with spaces: a shorter title erases the end of the previous one (still left of debug_ticker)
+    buf[LINE_LEN-1]=0x00;
     display(0,0,buf,0x001f,0x0000,1);
     if(type!=MENU0____){display(0,14,buf2,0x001f,0x0000,1);}
 }
@@ -662,7 +712,7 @@ void mappingLineDsp(uint16_t inp,uint16_t line,bool rev){
     //printf("%s i:%d %s\n",buf,inp,ctl_input_name[inp]);
 
     buf11x12[3+1+ln]=' ';                                                 // +1
-    memcpy(buf11x12+3+1+ln+1,&ctl_output_name[ctl_input_srce[inp]],8);    // +8 //IN_OUT_NAME_LEN);
+    memcpy(buf11x12+3+1+ln+1,&ctl_output_name[ctl_input_srce[inp]],IN_OUT_NAME_LEN);    // +10: the whole output name (23 characters per line, 29 fit in 320 pixels)
     uint16_t fgc=0x07EF;
     uint16_t bgc=0x0000;
     uint16_t buc=fgc;
@@ -699,7 +749,6 @@ uint8_t coders_for_mapping(){
 
         while(1){
 
-            ws_show_3(30);
             ledblinkn(2);
             //if(!mode_scope){test_st7789_2();}       // animation balayage de lignes
             //debug_ticker();
@@ -805,6 +854,9 @@ uint8_t coders_for_mapping(){
 #define NO_VAR_CHANGE   false       // pas de modif de variables
 #define VAR_CHANGE      true
 
+static bool menuReloadRequest=false;                    // set by menuLineDsp when a coder changes what the other coders point at (segment of the channel menu)
+static char chanBuf[LNK_TEXT_MAX+1];                    // line of the channel menu: longer than buf (font 0, colour and pictogram codes)
+
 void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type,uint8_t coder,uint32_t cc,bool mode_scope,bool varChge)    // varChge false : display only
 {
 //printf("line:%u rev:%u type:%u ",line,rev);    
@@ -819,6 +871,14 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
         uint16_t cc16=(uint16_t)cc;
         char fl[]={'F','L'};
         float f;
+
+        if(varChge){                                    // general level of the synth: the same 2 coders in every menu
+            switch(coder){
+                case GLCODER:   setSynthLevelCoders(cc16,genSynthLevelAttCoder);varChge=false;break;     // varChge=false: the switch(type) below does not take this coder for one of its own
+                case GLCODERATT:setSynthLevelCoders(genSynthLevelCoder,cc16);varChge=false;break;
+                default:break;
+            }
+        }
 
         switch(type){
             case MENU0____:snprintf(buf+2,LINE_LEN-2,"%s  ",menu+line*len);break;           // général
@@ -1001,29 +1061,48 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
                 snprintf(buf+2,LINE_LEN-2,"%3u %3u %3u %3u %3u %3u",revbCoderDur[line],revbCoderDurAtt[line],revbCoderShi[line],revbCoderShiAtt[line],revbCoderRet[line],revbCoderRetAtt[line]);
                 break;
 
-            case SEQ______:
+            case SEQ______:                                                     // line = sequencer
                 if(varChge){
-
-                    // !!!!! // first seq only for the moment ; line is channel
-                    switch (coder){
-                        case SEQMENU: break;
-                        case SEQGLEV: break;
-                        case SEQGLEVATT: break;
-                        case SEQSTEPSNB: break;
-                        case SEQCHAN_NB: break;
+                    switch (coder){                                             // coders_for_menu has already stored the new coder value in seqCoderXxx[line]
+                        case SEQGLEV:
+                        case SEQGLEVATT:
+                        case SEQMODE:
+                        case SEQSTEPSNB:setSeqCoders(line,seqCoderGLev[line],seqCoderGLevAtt[line],seqCoderMode[line],seqCoderStepsNb[line]);break;
                         default: break;
                     }
                 }
-                //snprintf(buf+2,LINE_LEN-2,"%2u %3u ",seqCoderGLev[0],seqCoderGLevAtt[0]);
-                for (uint8_t s=0;s<SEQ_STEP_NB;s++){
-                    snprintf(buf+2+3*s,LINE_LEN-2,"%2u ",seqCoderStepLev[0][line][s]);  // first seq only for the moment
+#ifndef ST7789
+                {
+                    // running: red triangle on the background of the line, then back to the colours of the line ; stopped: '_'
+                    const char run[]={LNK_TXT_FG,LNK_PAL_CODE(LNK_PAL_RED),LNK_ICON_MIDDLE,LNK_ICON_CODE(RUN_PICTO),LNK_TXT_KCOL,0};
+                    snprintf(buf+1,LINE_LEN-1,"%s %3u %3u %c%c %2u ",seqCtl[line]?run:"_",
+                             seqCoderGLev[line],seqCoderGLevAtt[line],LNK_ICON_MIDDLE,pictos[seqMode[line]],seqStepsNb[line]);  // running, level, attenuator, pictogram of the mode, number of steps
                 }
+#else
+                buf[1]=seqCtl[line]?'#':'_';                                    // running or stopped
+                snprintf(buf+2,LINE_LEN-2,"%3u %3u m%u %2u ",seqCoderGLev[line],seqCoderGLevAtt[line],seqMode[line],seqStepsNb[line]);         // no pictograms on the ST7789
+#endif
                 break;
 
-            case SEQCHAN__:
-                if(varChge){
+            case SEQCHAN__:                                                     // line = channel of the sequencer curSeq ; font 0
+                if(varChge && coder==CHANSEG){                                  // new segment (already stored in curSeqSegment by coders_for_menu)
+                    menuReloadRequest=true;                                     // the step coders must point at the steps of the new segment
                 }
-                break;              
+                {
+                    const uint16_t seg=curSeqSegment[curSeq][line];
+                    int n=snprintf(chanBuf,sizeof(chanBuf),"%u %u ",line,seg);
+                    for(uint8_t k=0;k<SEQ_SEG_STEPS;k++){
+                        const uint8_t step=seg*SEQ_SEG_STEPS+k;
+                        n+=snprintf(chanBuf+n,sizeof(chanBuf)-n,"%3u",seqCoderStepLev[curSeq][step][line]);
+                        if(seqStepCtl[curSeq][step][line]){                     // active gate: red triangle, then back to the colours of the line
+                            n+=snprintf(chanBuf+n,sizeof(chanBuf)-n,"%c%c%c%c%c",LNK_TXT_FG,LNK_PAL_CODE(LNK_PAL_RED),LNK_ICON_MIDDLE,LNK_ICON_CODE(GATE_PICTO),LNK_TXT_KCOL);
+                        }
+                        else{n+=snprintf(chanBuf+n,sizeof(chanBuf)-n," ");}
+                        if(k<SEQ_SEG_STEPS-1){n+=snprintf(chanBuf+n,sizeof(chanBuf)-n," ");}
+                    }
+                    if(!mode_scope){display(0,line*(12*2+1)+first_row,chanBuf,fgc,bgc,LNK_FONT_SMALL);}
+                }
+                return;                                                         // displayed here, not with buf
 
             default:break;
 
@@ -1038,11 +1117,13 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
     }
 }
 
-bool tbChge(uint8_t t,const char* title,uint8_t line,uint8_t object_type){             // detect if button chge then toggle led (diplay (led value) title is no more needed and should be remove)
+bool tbChge(uint8_t t,const char* title,uint8_t line,uint8_t object_type){             // detects a button change, then toggles its LED (displaying the title is no longer needed and should be removed)
     if(__builtin_expect(tbut[t] != oldTbut[t],false)){
         oldTbut[t]=!oldTbut[t];
-        *(tbLeds+t)=((oldTbut[t]*3)<<5)|WS_COL_GREEN;
-        setWsLeds(tbLeds+t,TB_LEDS_POS+t,1,tbLedsMask);
+        if(t!=MUTE_TBUT){                               // the mute LED follows the sound state: muteLedUpdate, called once the sound is switched
+            tbLeds[t]=((oldTbut[t]?TB_LED_STRONG:TB_LED_WEAK)<<5)|WS_COL_GREEN;
+            setWsLeds(tbLeds+t,TB_LEDS_POS+t,1,tbLedsMask);
+        }
         title_dsp(title,line,object_type);
         return true;
     }
@@ -1066,53 +1147,66 @@ void fullMenuDsp(const char* title,const char* menu,uint8_t linesNb,uint8_t line
     }
 }
 
-char pictos[SEQ_MODES_NB]={        
-    (0x80+SEQM_UP_FR),
-    (0x80+SEQM_UP_OW),
-    (0x80+SEQM_DOWN_FR),
-    (0x80+SEQM_DOWN_OW),
-    (0x80+SEQM_UD_FR),
-    (0x80+SEQM_UD_OW),
-    (0x80+SEQM_RND_FR),
-    (0x80+SEQM_RND_OW)
-};
-
-void fullSeqDsp()
+// index of the value of a coder in its var table: the line, except for the coders of the general level of the synth,
+// whose single value is the same for every line (var[GLCODER-1] and var[GLCODERATT-1] point at a single variable: var[k][line] would read past it)
+static inline uint8_t coderIdx(uint8_t coder,uint8_t line)
 {
-    uint16_t fgc=COL_YELLOW;
-    uint16_t bgc=0x0000;
-    uint8_t lineLen=12;
-    for(uint8_t s=0;s<MAX_SEQ;s++){
-        snprintf(buf,lineLen,"%u %2u \x01%c %u ",s,seqCoderStepsNb[curSeq],pictos[seqMode[s]],curSeqChannel);
-        if(seqCtl[s]){lnk_color(COL_RED, COL_BLACK);}
-        else lnk_color(COL_GREEN, COL_BLACK);
-        display(0,s*(12*1+6)+first_row,buf,fgc,bgc,1);
+    return (coder==GLCODER || coder==GLCODERATT) ? 0 : line;
+}
+
+// called when the line changes, before the coders are reloaded: a menu whose var table depends on the line points it at the values of the new line
+static void menuLineChange(uint8_t type,uint8_t line,uint16_t** var)
+{
+    switch(type){
+        case SEQCHAN__:                                         // channel menu of the sequencer curSeq (line = channel): the step coders show the current segment of the new channel
+            for(uint8_t k=0;k<SEQ_SEG_STEPS;k++){
+                var[CHANSTEP0-1+k]=seqCoderStepLev[curSeq][curSeqSegment[curSeq][line]*SEQ_SEG_STEPS+k];    // the channels of a step are contiguous: [line] gives the channel
+            }
+            var[CHANSEG-1]=curSeqSegment[curSeq];               // segment of every channel of this sequencer, indexed by the line
+            break;
+        default:break;
     }
 }
 
-void coders_for_sequencer(volatile int16_t* cTC,volatile bool* cTS,volatile bool* cTB,uint16_t* maxi,uint16_t** var,uint8_t varNb)
+// reloads every coder of the menu with the values of the line (after menuLineChange: the var tables may depend on the line)
+static void menuCodersReload(uint8_t type,uint8_t line,uint16_t** var,volatile int16_t* cTC)
 {
-    coderSetup(cTC,cTS,cTB,maxi,1+16);
-
-    printf("menu: sequencers");
-    fullSeqDsp();
-
-    while(1){
-            //ws_show_3(30);
-            ledblinkn(2);           
-            if(debug_ticker()){
-                //if(adsrStatus[0]==ADSR_OFF){adsrStatus[0]=ADSR_ATT;adsrCurrEch[0]=0;}
-            }
-
-            int s=tst_switchs_(CODER_NB);      // returns -1: nothing ; 0..n: number of the coder ; EMERGENCY_BUTTON = -100
-
-            //if(s==EMERGENCY_BUTTON){i2s_start(!i2s_running);title_dsp(title,line,object_type);}           
-            if(s==0){return;}    // switch du coder 0 ou capaTouch
-
-            if(tbChge(MUTE_TBUT,"sequencers",curSeq,SEQ______)){i2s_start(!i2s_running);};
-            tbChge(SEQ_TBUT,"sequencers",curSeq,SEQ______); 
+    menuLineChange(type,line,var);
+    for(uint8_t k=0;k<CODER_NB-1;k++){                      // var[k] serves coder k+1 ; coder 0 is the line
+        if(var[k]!=nullptr){
+            cTC[k+1]=var[k][coderIdx(k+1,line)];
+        }
     }
-    
+}
+
+// sub-menu of a line, opened by the switch SUB_MENU_SWITCH from a first-level menu: dispatched on the type of the menu
+static void subMenu(uint8_t type,uint8_t line)
+{
+    switch(type){
+        case SEQ______:                                     // channel menu of the sequencer of the line
+            curSeq=line;
+            coders_for_menu("CHAN",(const char*)nullptr,SEQ_CHANNEL_NB,0,SEQCHAN__,menuChanCoders,codersSw,codersTB,menuMaxChanCoders,chanVar,0,CODER_NB,0,0);
+            break;
+        default:break;                                      // no sub-menu for this menu
+    }
+}
+
+// switches 1..n of a menu (the switch of coder 0 and SUB_MENU_SWITCH are handled by coders_for_menu): dispatched on the type of the menu
+static void menuSwitch(uint8_t type,uint8_t line,int s)
+{
+    switch(type){
+        case SEQ______:                                     // line = sequencer
+            if(s==SEQ_START_STOP_SW){seqCtl[line]=!seqCtl[line];}      // start / stop flag, for the counter (to come)
+            else if(s==SEQ_RESET_SW){}                                  // reset of the counter: to come with the counter
+            break;
+        case SEQCHAN__:                                     // line = channel: the switches of the step coders toggle the gates of the current segment
+            if(s>=CHANSTEP0 && s<CHANSTEP0+SEQ_SEG_STEPS){
+                uint8_t* g=&seqStepCtl[curSeq][curSeqSegment[curSeq][line]*SEQ_SEG_STEPS+(s-CHANSTEP0)][line];
+                *g=!*g;
+            }
+            break;
+        default:break;
+    }
 }
 
 // ****** coders_for_menu() ****** affiche un menu avec ligne courante en reverse avec des saisies optionnelles ; 
@@ -1122,10 +1216,12 @@ void coders_for_sequencer(volatile int16_t* cTC,volatile bool* cTS,volatile bool
 // s'il y a des variables à afficher c'est un type!=0 : créer l'enum du type et une ligne d'affichage dans menuLineDsp
 // s'il y a des variables à saisir via coder, uint16_t* var[] contient les pointeurs sur les tableaux uint16_t[line] (valeur courante du coder correspondant) voir comments dans boumboum.cpp
 // donc var[coder-1][line] permet d'accéder à ces valeurs de coder (traitement spécifique éventuel selon le type dans menuLineDsp (ou ailleurs)
-// varNb est le nombre de variables 
+// tous les coders (CODER_NB) sont scrutés : ceux dont var[coder-1] vaut nullptr sont ignorés, les coders utilisés peuvent donc être discontinus
+// exception : GLCODER et GLCODERATT (niveau général du synthé) sont actifs dans tous les menus, leur valeur est unique (indice 0, voir coderIdx)
+// varNb n'est plus utilisé (la boucle couvre tous les coders) ; var ne doit pas valoir nullptr
 // les traitements associés à la modif de variables sont appelés depuis menuLineDsp() ou l'affichage de la ligne est décrit
 // switch : la sortie est déclenchée soit par le "return button" soit par l'appui du coder 0 ; la valeur retournée est le n° de ligne
-// les autres switchs passent en mode scope si le type de menu le gère ; coderNb indique le nombre de coders valides (coder 0 inclu)
+// les autres switchs ne déclenchent plus le mode scope (débranché pour l'instant) ; coderNb indique le nombre de switchs scrutés (coder 0 inclu)
 // cTC table des coders de la ligne ; cTS table des switchs ; cTB table des touchButtons 
 uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8_t line_len,uint8_t object_type,volatile int16_t* cTC,volatile bool* cTS, volatile bool *cTB,
      uint16_t *maxi,uint16_t** var,uint8_t varNb,uint8_t switchsNb,uint8_t line0,int8_t item)
@@ -1138,6 +1234,16 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
     uint8_t wave=0;
     uint8_t debug=false;
 
+    menuLevel++;
+
+    // general level of the synth: GLCODER and GLCODERATT are active in every menu, at the same place, with a single value (not indexed by the line)
+    var[GLCODER-1]=&genSynthLevelCoder;
+    var[GLCODERATT-1]=&genSynthLevelAttCoder;
+    maxi[GLCODER]=MAX_CODER_VAL;
+    maxi[GLCODERATT]=MAX_ATT_CODER_VAL;
+    cTC[GLCODER]=(int16_t)genSynthLevelCoder;           // the coders start from the current values: no jump when entering the menu
+    menuCodersReload(object_type,line,var,cTC);         // the coders start from the values of the line: what a previous visit left in cTC is not written back
+
     coderSetup(cTC,cTS,cTB,maxi,linesNb);   // coderSetup initialise les variables du coder_handler avec cTC,cTS,cTB,maxi ; ignore lineNb
 
     printf("menu: %s ",title);
@@ -1147,7 +1253,6 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
             
             fillVoices();        
 
-            //ws_show_3(30);
             ledblinkn(2);           
             if(debug_ticker()){
                 //if(adsrStatus[0]==ADSR_OFF){adsrStatus[0]=ADSR_ATT;adsrCurrEch[0]=0;}
@@ -1156,42 +1261,53 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
             int s=tst_switchs_(switchsNb);      // returns -1: nothing ; 0..n: number of the coder ; EMERGENCY_BUTTON (-100): unique button
 
             //if(s==EMERGENCY_BUTTON){i2s_start(!i2s_running);title_dsp(title,line,object_type);}           
-            if(s==0){return line;}    // switch du coder 0 ou capaTouch
-            if(s>0){                            // switch coders 1 à n
+            if(s==0){menuLevel--;return line;}    // switch du coder 0 ou capaTouch
+            /*if(s>0){                          // switch coders 1 à n: scope mode, disconnected for now (cosmetic, and time saved)
                 mode_scope=true;firstScope=true;
                 if((s-1)!=wave){type_scope=1;}
                 else type_scope^=1;
                 wave=s-1;
+            }*/
+            if(s==SUB_MENU_SWITCH && menuLevel==1){             // sub-menu of the line (nothing if this menu has none)
+                subMenu(object_type,line);
+                menuCodersReload(object_type,line,var,cTC);     // back in this menu: its coders and its tables again for the coder interrupt, and its display
+                coderSetup(cTC,cTS,cTB,maxi,linesNb);
+                fullMenuDsp(title,text,linesNb,line_len,line,object_type,0,0,false);
+            }
+            else if(s>0){                                       // the other switches: their action depends on the menu
+                menuSwitch(object_type,line,s);
+                menuLineDsp(text,line,line_len,true,object_type,0,line,mode_scope,NO_VAR_CHANGE);
             }
 
-            if(tbChge(MUTE_TBUT,title,line,object_type)){i2s_start(!i2s_running);};
+            if(tbChge(MUTE_TBUT,title,line,object_type)){i2s_start(!i2s_running);muteLedUpdate();title_dsp(title,line,object_type);}
             tbChge(SEQ_TBUT,title,line,object_type);   
             
-            for(uint8_t coder=0;coder<varNb+1;coder++){     // varNb nbre d'items dans la ligne + 1 = nbre coders utilisés + coder de scroll
+            for(uint8_t coder=0;coder<CODER_NB;coder++){    // every coder: those whose var is nullptr are skipped ; coder 0 is the scroll
 
                 uint32_t cc=cTC[coder];
-                if(object_type==MENU0____ && cc==0){cc=1;}  // skip unused MENU0____ entry
+                if(object_type==MENU0____ && coder==0 && cc==0){cc=1;}  // skip unused MENU0____ entry
 
                 if(coder==0 && cc!=line){                   // coder 0 && line chge : scroll
                                   
                     menuLineDsp(text,line,line_len,false,object_type,coder,cc,mode_scope,NO_VAR_CHANGE);    // prev line no reverse display
                     line=cc;
-                    for(uint8_t k=0;k<varNb;k++){           // rechargement de la valeur actuelle des coder(1 à n, le 0 est pour le depl vertical) pour la nouvelle ligne ()
-                        if(var[k]!=nullptr){
-                            cTC[k+1]=var[k][line];
-                        }
-                    }
+                    menuCodersReload(object_type,line,var,cTC);     // rechargement de la valeur actuelle des coders (1 à n, le 0 est pour le depl vertical) pour la nouvelle ligne
                     menuLineDsp(text,line,line_len,true,object_type,coder,cc,mode_scope,NO_VAR_CHANGE);     // new line reverse display
                     title_dsp(title,line,object_type);          
                 }
 
-                if(varNb>0 && coder>0 && var[coder-1]!=nullptr){        // coder 1-n pour variables de l'objet ; (ex lfos : coder 1 freq, coder 2 rc)
+                if(coder>0 && var[coder-1]!=nullptr){                   // coder 1-n pour variables de l'objet ; (ex lfos : coder 1 freq, coder 2 rc)
                                                                         // var[coder-1] : current coder object var ptr (ex lfos : var[0] = lfosCodersFreq ; var[1] lfosCoderCr etc )   
-
-                        if(var[coder-1][line]!=cc){                     // update coder value & display changes 
-//printf("c=%u var:%u cc:%u\n",coder,var[coder-1][line],cc);    // coders 1-n pour var 0-(n-1)                          
-                            var[coder-1][line]=cc;
+                        const uint8_t idx=coderIdx(coder,line);         // the line, or 0 for the general level coders
+                        if(var[coder-1][idx]!=cc){                      // update coder value & display changes 
+//printf("c=%u var:%u cc:%u\n",coder,var[coder-1][idx],cc);    // coders 1-n pour var 0-(n-1)                          
+                            var[coder-1][idx]=cc;
                             menuLineDsp(text,line,line_len,true,object_type,coder,cc,mode_scope,VAR_CHANGE);  // values updates included 
+                            if(menuReloadRequest){                      // the coder changed what the other coders point at: reload them, display again
+                                menuReloadRequest=false;
+                                menuCodersReload(object_type,line,var,cTC);
+                                menuLineDsp(text,line,line_len,true,object_type,0,line,mode_scope,NO_VAR_CHANGE);
+                            }
                             title_dsp(title,line,object_type);
                         }
                 }        
@@ -1229,4 +1345,4 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
                 }
             }          
     }
-}
+}

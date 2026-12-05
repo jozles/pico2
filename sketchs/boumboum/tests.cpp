@@ -131,7 +131,7 @@ void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,int8_t cr,int16_t
 }
 
 void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint8_t coderAmp,uint8_t  coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave){
-    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,wave,coderAmp, coderAmpAtt,0,0,0,coderFreq+INCRNB,0,MAX_CTL_ATT,0,0,1,0,0,0,0,0);   
+    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,wave,coderAmp, coderAmpAtt,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,0,0,0,0);   
 }
 
 void lfoSetup(uint8_t lfo,float freq,uint8_t fAtt,uint8_t rc,uint8_t rcAtt)
@@ -163,16 +163,21 @@ extern volatile uint32_t millisCounter;
 
 #define TEST_END_WAIT_MS 60000                                  // 1 min
 
-// waits for the next step, the audio keeps running: true when tbget(tb) has been set, false when timeoutMs has gone by without it (0 = no limit)
-static bool testStep(uint32_t timeoutMs)
+// waits for the next step, the audio keeps running: true when touch button t has been set, false when timeoutMs has gone by without it (0 = no limit)
+static bool testStepTb(uint8_t t,uint32_t timeoutMs)
 {
-    while (coderTouchB[tb]) { fillVoices(); }                               // end of the previous touch
+    while (coderTouchB[t]) { fillVoices(); }                                // end of the previous touch
     const uint32_t t0 = millisCounter;
-    while (!coderTouchB[tb]) {
+    while (!coderTouchB[t]) {
         fillVoices();
         if (timeoutMs != 0 && (millisCounter - t0) >= timeoutMs) return false;
     }
     return true;
+}
+
+static bool testStep(uint32_t timeoutMs)                                    // the same with touch button tb
+{
+    return testStepTb(tb,timeoutMs);
 }
 
 #ifdef OLD_TEST
@@ -231,17 +236,17 @@ void sound3(uint8_t voice,uint8_t vwave,uint16_t coderFreq,uint8_t coderAttF,uin
             // connect lfm1 to voice freq
             obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VFRQ,lfmOutId(lfm1));
             // lfm1 in0 base wide open ; no input
-            setLfmCoders(lfm1,0,MAX_CTL_ATT-1,0);
+            setLfmCoders(lfm1,0,MAX_CODER_VAL,0);
             if(voiceAmpLfo>=0){
                 // connect lfo to lfm1:voiceFreqLfoLfmInput (same lfo as amp)
                 obj_connect(lfmInId(lfm1,voiceFreqLfoLfmInput),objects_first_output_id[LFO______]+voiceAmpLfo*LFO_OUTPUTS_NB+LSIN);
                 // lfm1 lfo input att wide open
-                setLfmCoders(lfm1,voiceFreqLfoLfmInput,0,MAX_CTL_ATT/2-1);
+                setLfmCoders(lfm1,voiceFreqLfoLfmInput,0,MAX_ATT_CODER_VAL/2-1);
             }
             // connect adsr to lfm1:voiceFreqAdsrLfmInput
             obj_connect(lfmInId(lfm1,voiceFreqAdsrLfmInput),objects_first_output_id[ADSR_____]+adsr*ADSR_OUTPUTS_NB+ADSR_SHAPE);
             // lfm1 adsr input att wide open
-            setLfmCoders(lfm1,voiceFreqAdsrLfmInput,0,MAX_CTL_ATT/2-1);
+            setLfmCoders(lfm1,voiceFreqAdsrLfmInput,0,MAX_ATT_CODER_VAL/2-1);
         }
     }
     else{
@@ -559,7 +564,7 @@ void test_reverb()
     const uint16_t coderF = calcCoderFreq(REVB_TEST_FREQ);
 
     // the voice: wave level 0 + ADSR through the attenuator, filter wide open, gain coder 1, no echo
-    vsetup(v, coderF, 0, 0, REVB_TEST_ATT, 0, 0, REVB_TEST_WAVE, FILTER_CODE_MAX, 0, MAX_CTL_ATT, 0, 0, 1, 0, 0, 0, WAVE_LEVEL_STEPS - 1, 0);
+    vsetup(v, coderF, 0, 0, REVB_TEST_ATT, 0, 0, REVB_TEST_WAVE, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, 1, 0, 0, 0, WAVE_LEVEL_STEPS - 1, 0);
     revbTestWave = REVB_TEST_WAVE;
     obj_connect(objects_first_input_id[VOICE____] + v * VOICES_INPUTS_NB + VSPW + REVB_TEST_WAVE,
                 objects_first_output_id[ADSR_____] + REVB_TEST_ADSR * ADSR_OUTPUTS_NB + ADSR_SHAPE);
@@ -578,6 +583,89 @@ void test_reverb()
 }
 #endif  // TEST_REVERB
 
+#ifdef TEST_SYNTH_LEVEL
+// ================= general level test =====================
+// voice SL_TEST_VOICE plays a sine ; every step sets the general level coder, then prints the level and the time of the level loop (end of fillVoiceBuffer)
+// every step starts with touch button SL_TEST_TB ; at the end, SL_TEST_TB runs the test again ; without it for TEST_END_WAIT_MS, the test ends
+
+extern uint16_t          genSynthLevelCoder;
+extern uint16_t          genSynthLevelAttCoder;
+extern int16_t           genSynthLevel;
+extern volatile uint32_t synthLevelTimeSum, synthLevelTimeMax, synthLevelCalls;
+extern bool              i2s_running;
+
+#define SL_TEST_TB       5                                      // touch button of the steps
+#define SL_TEST_VOICE    0
+#define SL_TEST_FREQ     440.0f                                 // Hz
+#define SL_TEST_WAVE_LEV (WAVE_LEVEL_STEPS-10)                  // sine level: about 10 dB below the top
+#define SL_TEST_HOLD_MS  500                                    // time measured after a setting
+#define SL_SWEEP_STEP_MS 4                                      // sweep: one coder step every 4 ms (about 1 s from 0 to 255)
+
+struct SlTestStep {
+    const char* text;
+    int16_t     coder;                                          // value of the general level coder ; -1: sweep 0 -> 255 -> 0
+};
+
+static const SlTestStep slTestSteps[] = {
+    { "coder 255: the level used until now (0x7f80)",            255 },
+    { "coder 128: -6 dB",                                         128 },
+    { "coder 64: -12 dB",                                          64 },
+    { "coder 0: silence",                                           0 },
+    { "sweep 0 -> 255 -> 0 (about 2 s): listen for clicks",       -1 },
+    { "coder 255",                                                255 },
+};
+
+static void slTestWait(uint32_t ms)                             // waits while the audio keeps running
+{
+    const uint32_t t0 = millisCounter;
+    while (millisCounter - t0 < ms) { fillVoices(); }
+}
+
+static void slTestReport()                                      // level and time of the level loop since the last report
+{
+    const uint32_t n = synthLevelCalls;
+    printf("   coder %u, level %d (0x%04x) ; level loop: mean %lu us, max %lu us over %lu buffers\n",
+           genSynthLevelCoder, genSynthLevel, (unsigned)genSynthLevel,
+           (unsigned long)(n ? synthLevelTimeSum / n : 0), (unsigned long)synthLevelTimeMax, (unsigned long)n);
+    synthLevelTimeSum = 0; synthLevelTimeMax = 0; synthLevelCalls = 0;  // written by fillVoiceBuffer, in the main loop as here: no masking needed
+}
+
+void test_synth_level()
+{
+    printf("\n========== general level test: touch button %u starts every step ==========\n", SL_TEST_TB);
+    const uint8_t v = SL_TEST_VOICE;
+
+    if (!i2s_running) { i2s_start(true); muteLedUpdate(); }    // testSetup runs before i2s_start(true) in main: without it, no buffer is played
+
+    // the voice: a sine, filter wide open, gain coder 1, no echo, no reverb
+    vsetup(v, calcCoderFreq(SL_TEST_FREQ), 0, 0, 0, WSIN, SL_TEST_WAVE_LEV, 0, 0, 0, 0, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, 1, 0, 0, 0, 0, 0);
+    const uint16_t coderStart = genSynthLevelCoder;             // set back at the end of the test
+
+    const uint8_t nb = sizeof(slTestSteps) / sizeof(slTestSteps[0]);
+    do {
+        for (uint8_t k = 0; k < nb; k++) {
+            printf("\n-> touch button %u: step %u/%u, %s\n", SL_TEST_TB, k + 1, nb, slTestSteps[k].text);
+            testStepTb(SL_TEST_TB, 0);
+            slTestReport();                                     // level and time before the step
+            if (slTestSteps[k].coder >= 0) {
+                setSynthLevelCoders((uint16_t)slTestSteps[k].coder, genSynthLevelAttCoder);
+                slTestWait(SL_TEST_HOLD_MS);
+            }
+            else {
+                for (int16_t c = 0; c <= MAX_CODER_VAL; c++)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
+                for (int16_t c = MAX_CODER_VAL; c >= 0; c--)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
+            }
+            slTestReport();                                     // level and time after the step
+        }
+        printf("\n-> touch button %u: run the general level test again (without it for %lu s, the test ends)\n", SL_TEST_TB, (unsigned long)(TEST_END_WAIT_MS / 1000));
+    } while (testStepTb(SL_TEST_TB, TEST_END_WAIT_MS));
+
+    setSynthLevelCoders(coderStart, genSynthLevelAttCoder);
+    setVoiceAmplCoders(&voices[v], WSIN, 0, 0);                 // the test voice is muted
+    printf("========== end of the general level test ==========\n\n");
+}
+#endif  // TEST_SYNTH_LEVEL
+
 #ifdef TEST_PING 
 void test_ping_init()
 { 
@@ -592,9 +680,9 @@ void test_ping_init()
         obj_connect(objects_first_input_id[ADSR_____]+adsr*ADSR_INPUTS_NB+STAR,objects_first_output_id[TBUTTON__]+b*TBUT_OUTPUTS_NB+TOUCH_BUTTON);
         obj_connect(objects_first_input_id[VOICE____]+v*VOICES_INPUTS_NB+VSPW+w,objects_first_output_id[ADSR_____]+adsr*ADSR_OUTPUTS_NB+ADSR_SHAPE);
         asetup(adsr,1,84,0,0,0);    //void asetup(uint8_t adsr,uint8_t att,uint8_t dec, uint8_t sus,uint8_t rel, uint8_t lev)
-        //vsetup(v,coderf,0,0,120,0,0,WSIN,coderf+INCRNB,0,MAX_CTL_ATT,0,0,1,0,63,0,0,0);
+        //vsetup(v,coderf,0,0,120,0,0,WSIN,coderf+INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,63,0,0,0);
         //setEchoCoder(0,100,0,50,0,63,0);setRevbCoder(0,0,0,0,0,0,0);
-        vsetup(v,coderf,0,0,120,0,0,w,coderf+2*INCRNB,0,MAX_CTL_ATT,0,0,1,0,0,0,0,0);    // void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint16_t coderAmp,uint16_t coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave,int16_t filterFr,int16_t filterFrAtt,int16_t filterLevAtt,int16_t filterRes,int16_t filterResAtt,uint8_t cga,uint16_t cgaa,uint8_t echo,uint8_t echoAtt,uint8_t revb,uint8_t revbAtt)
+        vsetup(v,coderf,0,0,120,0,0,w,coderf+2*INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,0,0,0,0);    // void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint16_t coderAmp,uint16_t coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave,int16_t filterFr,int16_t filterFrAtt,int16_t filterLevAtt,int16_t filterRes,int16_t filterResAtt,uint8_t cga,uint16_t cgaa,uint8_t echo,uint8_t echoAtt,uint8_t revb,uint8_t revbAtt)
         //setRevbCoder(0,100,0,63,0,63,0);setEchoCoder(0,0,0,0,0,0,0);
 }
 #endif // TEST_PING
@@ -617,9 +705,9 @@ void test_A()       // son "a"
     uint8_t b=2;
 
 
-    vsetup(v0,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_CTL_ATT,0,0,4,0,0,0,0,0);
-    vsetup(v1,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_CTL_ATT,0,0,4,0,0,0,0,0);
-    vsetup(v2,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_CTL_ATT,0,0,4,0,0,0,0,0);
+    vsetup(v0,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
+    vsetup(v1,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
+    vsetup(v2,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
 
     setVoiceFilter(&voices[v0],calcCoderFreq(f0),0,64,200,0);
     setVoiceFilter(&voices[v1],calcCoderFreq(f1),0,32,200,0);
@@ -848,6 +936,10 @@ void testSetup()
     test_reverb();
 #endif
 
+#ifdef TEST_SYNTH_LEVEL
+    test_synth_level();
+#endif
+
 #ifdef OLD_TEST
     oldTest();
 #endif
@@ -953,7 +1045,7 @@ void testVoiceInit(uint8_t vv,uint8_t w)
 
         coderFilterF=coderF+INCRNB;
         coderFilterFAtt=0;
-        coderFilterLevAtt=MAX_CTL_ATT-1;
+        coderFilterLevAtt=MAX_ATT_CODER_VAL;
         coderFilterRes=252;
         coderFilterResAtt=0;
 
@@ -1016,4 +1108,4 @@ void testVoice()
                 coderGAA                = v->coderGenAmplAtt;
             }
 }
-*/
+*/

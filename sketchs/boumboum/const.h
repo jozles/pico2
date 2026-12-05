@@ -7,7 +7,7 @@
 
 #include "rc_33tables.h"
 
-#define VERSION "v1.56"
+#define VERSION "v1.57"
 
 #define PI 3.14159265359
 
@@ -163,8 +163,12 @@ typedef enum {
 #undef Z
 }  Menu;
 
-#define GLCODER 15
-#define GLCODERATT 14
+#define GLCODER 14                      // general level of the synth: the same coder in every menu
+#define GLCODERATT 13                   // attenuator of the general level input: the same coder in every menu
+#define GL_CODER_INIT 255               // start-up value of the general level coder (0..MAX_CODER_VAL, shifted by CODER_BASE_SHIFT: 255 -> 0x7f80)
+#define SUB_MENU_SWITCH 15              // in every first-level menu, the switch of this coder opens the sub-menu of the line (sequencers: channel menu)
+#define SEQ_START_STOP_SW 16            // sequencers menu: start / stop of the sequencer of the line
+#define SEQ_RESET_SW 17                 // sequencers menu: reset of the counter of the sequencer of the line
 
 #define MAX_STEP_FRA 65536  // décimales ratio sampleFreq/currFreq/adsr
 
@@ -261,38 +265,39 @@ typedef enum {
 #define WS3_K_EDGE      13
 #define WS3_K_BACK      3           // outside the spot
 
-#define WS_COL_OFF            0
-#define WS_COL_WHITE          1
-#define WS_COL_RED            2
-#define WS_COL_ORANGE_RED     3
-#define WS_COL_ORANGE         4
-#define WS_COL_AMBER          5
-#define WS_COL_YELLOW         6
-#define WS_COL_LIME           7
-#define WS_COL_GREEN          8
-#define WS_COL_SPRING_GREEN   9
-#define WS_COL_AQUAMARINE    10
-#define WS_COL_CYAN          11
-#define WS_COL_SKY_BLUE      12
-#define WS_COL_AZURE         13
-#define WS_COL_BLUE          14
-#define WS_COL_VIOLET        15
-#define WS_COL_PURPLE        16
-#define WS_COL_MAGENTA       17
-#define WS_COL_FUCHSIA       18
-#define WS_COL_DEEP_PINK     19
-#define WS_COL_SALMON        20
-#define WS_COL_PEACH         21
-#define WS_COL_PALE_YELLOW   22
-#define WS_COL_PALE_LIME     23
-#define WS_COL_MINT          24
-#define WS_COL_PALE_CYAN     25
-#define WS_COL_PALE_SKY      26
-#define WS_COL_PALE_BLUE     27
-#define WS_COL_LAVENDER      28
-#define WS_COL_PALE_MAGENTA  29
-#define WS_COL_PINK          30
-#define WS_COL_WARM_WHITE    31
+// colours of the WS2812 LEDs: the numbers of the palette of protocole.h (the same list for the LEDs and the screen ; LED values in colPal, leds.cpp)
+#define WS_COL_OFF           LNK_PAL_OFF
+#define WS_COL_WHITE         LNK_PAL_WHITE
+#define WS_COL_RED           LNK_PAL_RED
+#define WS_COL_ORANGE_RED    LNK_PAL_ORANGE_RED
+#define WS_COL_ORANGE        LNK_PAL_ORANGE
+#define WS_COL_AMBER         LNK_PAL_AMBER
+#define WS_COL_YELLOW        LNK_PAL_YELLOW
+#define WS_COL_LIME          LNK_PAL_LIME
+#define WS_COL_GREEN         LNK_PAL_GREEN
+#define WS_COL_SPRING_GREEN  LNK_PAL_SPRING_GREEN
+#define WS_COL_AQUAMARINE    LNK_PAL_AQUAMARINE
+#define WS_COL_CYAN          LNK_PAL_CYAN
+#define WS_COL_SKY_BLUE      LNK_PAL_SKY_BLUE
+#define WS_COL_AZURE         LNK_PAL_AZURE
+#define WS_COL_BLUE          LNK_PAL_BLUE
+#define WS_COL_VIOLET        LNK_PAL_VIOLET
+#define WS_COL_PURPLE        LNK_PAL_PURPLE
+#define WS_COL_MAGENTA       LNK_PAL_MAGENTA
+#define WS_COL_FUCHSIA       LNK_PAL_FUCHSIA
+#define WS_COL_DEEP_PINK     LNK_PAL_DEEP_PINK
+#define WS_COL_SALMON        LNK_PAL_SALMON
+#define WS_COL_PEACH         LNK_PAL_PEACH
+#define WS_COL_PALE_YELLOW   LNK_PAL_PALE_YELLOW
+#define WS_COL_PALE_LIME     LNK_PAL_PALE_LIME
+#define WS_COL_MINT          LNK_PAL_MINT
+#define WS_COL_PALE_CYAN     LNK_PAL_PALE_CYAN
+#define WS_COL_PALE_SKY      LNK_PAL_PALE_SKY
+#define WS_COL_PALE_BLUE     LNK_PAL_PALE_BLUE
+#define WS_COL_LAVENDER      LNK_PAL_LAVENDER
+#define WS_COL_PALE_MAGENTA  LNK_PAL_PALE_MAGENTA
+#define WS_COL_PINK          LNK_PAL_PINK
+#define WS_COL_WARM_WHITE    LNK_PAL_WARM_WHITE
 
 #define WSLEDON 0x60
 #define WSLEDOFF 0x20
@@ -304,6 +309,8 @@ typedef enum {
 #define LFO_LEDS_POS ADSR_LEDS_POS+ADSR_LEDS_NB
 #define TB_LEDS_NB   8
 #define TB_LEDS_POS  11
+#define TB_LED_STRONG 3             // brightness (0..7) of a lit touch button LED ; mute LED: red while the sound is off, green while it runs
+#define TB_LED_WEAK   0             // brightness of an unlit touch button LED
 
 /* I2S */
 
@@ -384,6 +391,7 @@ static_assert(((ECHO_BUF_LEN * 2) % 4) == 0, "the DMA clears bufEcho with 32-bit
 //#define TEST_A
 //#define TEST_CODERS                                             // coder test: test_coders(), log of the states read by the coder handler
 //#define CODER_LOG_LEN     256                                   // coder test: entries of the log (power of 2)
+//#define TEST_SYNTH_LEVEL                                        // general level test: test_synth_level(), touch button 5 starts every step
 
 /* sequencer */
 
@@ -402,29 +410,24 @@ enum Seq_modes {
         SEQ_MODES_NB
 };
 #define SEQ_STEP_NB     32
-#define SEQ_INPUT_NB    1
-#define SEQ_OUTPUT_NB   SEQ_CHANNEL_NB
-#define SEQ_MAX_LEVEL_CODERS (MAX_16B_LINEAR_VALUE-1)
-
-#define SEQ_CODER_MENU          0
-#define SEQ_CODER_GLEV          1
-#define SEQ_CODER_GLEV_ATT      2
-#define SEQ_CODER_CHANNEL       17
-#define SEQ_CODER_STEPS_NB      16
-#define SEQ_CODER_MODE          15
-#define SEQ_CODER_VAL0          5
-#define SEQ_CODER_VAL1          6
-#define SEQ_CODER_VAL2          7
-#define SEQ_CODER_VAL3          8
-#define SEQ_CODER_VAL4          9
-#define SEQ_CODER_VAL5          10
-#define SEQ_CODER_VAL6          11
-#define SEQ_CODER_VAL7          12
+#define SEQ_SEG_STEPS   8                       // steps of a segment: one step coder each in the channel menu
+static_assert((SEQ_STEP_NB % SEQ_SEG_STEPS) == 0, "SEQ_STEP_NB must be a multiple of SEQ_SEG_STEPS");
 
 #define SEQ_PICTOS_SIZE_W       32
 #define SEQ_PICTOS_SIZE_H       16
 #define SEQ_PICTOS_BYTES        (((SEQ_PICTOS_SIZE_W) + 7) / 8 * (SEQ_PICTOS_SIZE_H))     // 64
 #define SEQ_PICTOS_NB           9
+#define SEQ_PICTO_FIRST         10                              // the pictogram of mode m is loaded in the ESP as number SEQ_PICTO_FIRST + m
+static_assert(SEQ_PICTOS_NB == SEQ_MODES_NB, "one pictogram per sequencer mode (seqModePict, pictos.cpp, in the order of Seq_modes)");
+#define GATE_PICTO              20                              // pictogram of an active gate (gatePict, pictos.cpp), loaded in the ESP with this number
+#define GATE_PICTO_W            6
+#define GATE_PICTO_H            6
+#define GATE_PICTO_BYTES        (((GATE_PICTO_W) + 7) / 8 * (GATE_PICTO_H))     // 6
+static_assert(GATE_PICTO >= SEQ_PICTO_FIRST + SEQ_PICTOS_NB, "the gate pictogram must not take the number of a mode pictogram");
+#define RUN_PICTO               21                              // pictogram of a running sequencer (runPict, pictos.cpp): a triangle the height of an O of font 1
+#define RUN_PICTO_W             8                               // one character cell of font 1 wide: the text after it does not move
+#define RUN_PICTO_H             9
+#define RUN_PICTO_BYTES         (((RUN_PICTO_W) + 7) / 8 * (RUN_PICTO_H))       // 9
 
 /* inputs/outputs */
 
@@ -440,11 +443,12 @@ enum Seq_modes {
 #define OBJ_IO_NAME_LEN         5
 #define IN_OUT_NAME_LEN         10
 
-#define MAX_CTL_ATT             256     
-#define MAX_CTL_ATT_SHIFT       __builtin_ctz(MAX_CTL_ATT)
-static_assert(MAX_CTL_ATT == (1 << MAX_CTL_ATT_SHIFT), "MAX_CTL_ATT and MAX_CTL_ATT_SHIFT are inconsistent");
-#define CODER_BASE_SHIFT (15 - MAX_CTL_ATT_SHIFT)   // maps an N-bit base coder onto the same signed 16-bit scale as the attenuated term
-static_assert(CODER_BASE_SHIFT > 0 && CODER_BASE_SHIFT < 15, "MAX_CTL_ATT_SHIFT out of the range CODER_BASE_SHIFT can handle");
+#define MAX_ATT_CODER_VAL       256                                 // attenuator coder: 0..256 ; at 256 the input goes through whole (power of 2: the product is shifted)
+#define MAX_ATT_CODER_SHIFT     __builtin_ctz(MAX_ATT_CODER_VAL)    // input * attenuator >> MAX_ATT_CODER_SHIFT
+static_assert(MAX_ATT_CODER_VAL == (1 << MAX_ATT_CODER_SHIFT), "MAX_ATT_CODER_VAL must be a power of 2");
+#define MAX_CODER_VAL           (MAX_ATT_CODER_VAL-1)               // standard base coder: 0..255, used shifted by CODER_BASE_SHIFT
+#define CODER_BASE_SHIFT (15 - MAX_ATT_CODER_SHIFT)   // maps an N-bit base coder onto the same signed 16-bit scale as the attenuated term
+static_assert(CODER_BASE_SHIFT > 0 && CODER_BASE_SHIFT < 15, "MAX_ATT_CODER_SHIFT out of the range CODER_BASE_SHIFT can handle");
 
 #define NO_ATTENUATION_SHIFT    15
 //#define NO_ATTENUATION_VALUE    0x7fff
@@ -489,12 +493,12 @@ typedef enum {
 #undef X
 }  Adsr_inputs_names;
 
-typedef enum {
+typedef enum {                  // update type of a control input: the case of update_inputs that computes it (ctl_input_update_type)
 #define X(name,text) name,    
-#include "norm_types.def"
-        NORM_TYPES_NB          
+#include "update_types.def"
+        UPDATE_TYPES_NB          
 #undef X
-}  Norm_types_names;
+}  Update_types;
 
 typedef enum {
 #define X(name,text) name,    
@@ -524,7 +528,7 @@ typedef enum{
 #define X(name,text) name,
 #include "sequencer_inputs_names.def"
         SEQ_I_NB
-#define SEQ_INPUTS_NB (SEQ_I_NB-1+SEQ_CHANNEL_NB)       // SEQ_CH_LEVEL
+#define SEQ_INPUTS_NB SEQ_I_NB                          // one input per name ; becomes (SEQ_I_NB-1+SEQ_CHANNEL_NB) when the channel level inputs (SEQ_CL) come back
 #define TOTAL_SEQ_INPUTS_NB (SEQ_INPUTS_NB*MAX_SEQ)
 #undef X
 } Seq_inputs_names;
@@ -575,10 +579,17 @@ typedef enum {
 #define X(name,text) name,
 #include "sequencer_outputs_names.def"
         SEQ_O_NB
-#define SEQ_OUTPUTS_NB (SEQ_O_NB-2+SEQ_CHANNEL_NB*2+SEQ_CHANNEL_NB*SEQ_STEP_NB*2)  // SEQ_CH_VALUE, SEQ_GEN_GATE - SEQ_CH_STEP_VALUE,SEQ_STEP_GATE
+#define SEQ_OUTPUTS_NB (SEQ_O_NB-2+SEQ_CHANNEL_NB*2)    // SEQ_CH_VALUE and SEQ_GEN_GATE: one output per channel ; the other names: one output each
 #define TOTAL_SEQ_OUTPUTS_NB (SEQ_OUTPUTS_NB*MAX_SEQ)
 #undef X
 }  Seq_outputs_names;
+
+// order of the outputs of a sequencer (index in seq_ctl_output_id[seq][]): the values of the channels, the gates of the channels, then the other outputs
+#define SEQ_OUT_VALUE(ch)   (ch)                                    // SEQ_CH_VALUE of channel ch
+#define SEQ_OUT_GATE(ch)    (SEQ_CHANNEL_NB+(ch))                   // SEQ_GEN_GATE of channel ch
+#define SEQ_OUT_MISC(e)     (2*SEQ_CHANNEL_NB+(e)-SEQ_COUNTER_RESET)  // e: SEQ_COUNTER_RESET and the names after it
+static_assert(SEQ_CH_VALUE==0 && SEQ_GEN_GATE==1 && SEQ_COUNTER_RESET==2, "SEQ_OUT_xxx assume this order in sequencer_outputs_names.def");
+static_assert(MAX_SEQ<=10 && SEQ_CHANNEL_NB<=10, "the names of the sequencer outputs hold one digit for the sequencer and one for the channel");
 
 
 // ****** basics waves codes ******
@@ -590,19 +601,10 @@ typedef enum {
 
 /* display */
 
-// Colours, as displayed by the screen (BGR order on both the ST7789 and the ESP32 panel:
-// blue in the high bits, red in the low bits)
-#define RGB565(r, g, b)     ((uint16_t)((((b) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((r) >> 3)))
-#define COL_BLACK           0x0000
-#define COL_WHITE           0xFFFF
-#define COL_RED             0x001F
-#define COL_GREEN           0x07E0
-#define COL_BLUE            0xF800
-#define COL_YELLOW          0x07FF
-#define COL_CYAN            0xFFE0
-#define COL_MAGENTA         0xF81F
-#define COL_GREY            0x7BEF
-#define COL_ORANGE          0x05BF
+// link to the ESP32 display: packets, orders, codes in the texts, fonts, palette, RGB565() and COL_xxx colours
+// are in protocole.h, shared with the ESP32 program (folder of the ESP32 project, see CMakeLists.txt)
+#include "protocole.h"
+static_assert(COLNB == LNK_PAL_NB, "the LED colours (colPal) and the palette of the screen have the same numbers");
 
 //#define ST7789
 
@@ -629,66 +631,27 @@ typedef enum {
 
 #ifndef ST7789
 
-// Câblage : Pico GP16 vers P3 IO35, P3 IO22 vers Pico GP18, et GND vers GND.
+// Câblage : Pico GP16 vers P3 IO35, P3 IO22 vers Pico GP18, et GND vers GND (protocole.h, section 1)
 
 #define DISP_UART      uart0
 #define DISP_PIN_TX    16       // to the ESP32 IO35 (its UART RX)
 #define DISP_PIN_CTS   18       // from the ESP32 IO22 (high: ESP32 cannot receive)
 #define DISP_PIN_RX    17       // reserved: data from the ESP32 (config reads), not wired yet
-#define LNK_UART_BAUD  4000000  // 2000000 if errors appear (same value on the ESP)
 #define DISP_SPEED     LNK_UART_BAUD
 
-#define CHAR_W  8       // ESP32 font: character cell width (pixels, size 1)
-#define CHAR_H  16      // ESP32 font: character cell height
+#define CHAR_W  LNK_FONT16_W    // ESP32 font 1 (8 x 16): character cell width (pixels)
+#define CHAR_H  LNK_FONT16_H    // ESP32 font 1: character cell height
 
-// ---------- link to the ESP32 display (UART, pins and speed in the DISP_ section) ----------
-// packet = LNK_SYNC, length of the orders (2 bytes, low first), orders, sum of the order bytes (8 bits)
-// order  = letter, n (2 bytes, low first), n data bytes
-#define LNK_SYNC            0xA5
-#define LNK_PKT_MAX         2048        // largest orders part of a packet (same value on the ESP)
-#define LNK_PKT_HDR         3           // LNK_SYNC + 2-byte length
-#define LNK_HDR_SIZE        3           // order: letter + 2-byte length
-
-// Command letters
-#define LNK_CMD_TEXT        'T'   // UTF-8 text at the current position
-#define LNK_CMD_FONT        'P'   // size multiplier (1 byte)
-#define LNK_CMD_POS         'A'   // x, y
-#define LNK_CMD_CLEAR       'C'   // x, y, w, h filled with bg
-#define LNK_CMD_COLOR       'K'   // fg, bg (RGB565)
-#define LNK_CMD_GRAPH       'G'   // pixels: x, y, colour
-#define LNK_CMD_ZONE        'Z'   // scrolling zone: y (2 bytes), number of lines (1), pitch in pixels (1)
-#define LNK_CMD_UP          'U'   // scroll up, new line (UTF-8 text) written at the bottom
-#define LNK_CMD_DOWN        'D'   // scroll down, new line written at the top
-
-#define LNK_FONT_MAX        4     // size multiplier 1..4
-#define LNK_TEXT_MAX        160   // bytes of UTF-8 text per order
-#define LNK_GRAPH_MAX_PIX   320
-#define LNK_GRAPH_PIX_SIZE  6     // x, y, colour: 2 bytes each
-#define LNK_SCROLL_MAX_LINES 15
-
-// Buffer sizes (whole packets: header + orders + sum)
+// Buffer sizes of the Pico (whole packets: header + orders + sum)
 #define LNK_SMALL_BUF_SIZE  (LNK_PKT_HDR + 4 * LNK_HDR_SIZE + 4 + 1 + 4 + LNK_TEXT_MAX + 1)                // K+P+A+T: 185
 #define LNK_GRAPH_BUF_SIZE  (LNK_PKT_HDR + LNK_HDR_SIZE + LNK_GRAPH_MAX_PIX * LNK_GRAPH_PIX_SIZE + 1)      // 1927
 #define LNK_NB_SMALL_BUF    3     // one being sent, one waiting, one being filled
 
 #define LNK_ICON_BUF_SIZE   (LNK_PKT_HDR + LNK_HDR_SIZE + 3 + LNK_ICON_MAX_BYTES + 1)                      // 522
 
-// Timing
+// Timing of the Pico
 #define LNK_WAIT_TIMEOUT_US 100000    // ESP silent this long: packets dropped until it is ready again
 #define LNK_POLL_US         100       // polling step while waiting (sound kept running)
-
-#define LNK_CMD_BITMAP      'B'   // load a pictogram: number, width, height (1 byte each), then the pixels
-                                  // (1 bit per pixel, leftmost pixel in bit 7, each row starts on a new byte)
-#define LNK_CMD_ICON_AT     'J'   // draw a pictogram: number (1 byte), x, y (top-left corner); text position unchanged
-
-// Pictograms in a text: LNK_ICON_xxx then LNK_ICON_CODE(number), e.g. "Vol \x01\x85" = pictogram 5, bottom on the baseline
-#define LNK_ICON_BOTTOM     0x01  // bottom of the pictogram on the baseline of the letters
-#define LNK_ICON_TOP        0x02  // top of the pictogram on the top of the character cell
-#define LNK_ICON_MIDDLE     0x03  // centred on the height of the character cell
-#define LNK_ICON_FLAG       0x80
-#define LNK_ICON_CODE(n)    ((char)(LNK_ICON_FLAG | (n)))
-#define LNK_ICON_NB         128   // pictograms 0..127
-#define LNK_ICON_MAX_BYTES  512   // pixel bytes of one pictogram: (width + 7) / 8 * height
 
 #endif  //  ndef ST7789
 

@@ -74,14 +74,14 @@ struct Voice {
     
     volatile float      frequency;             // current frequency
     volatile int16_t    coderFreq;             // frequency coder value
-    volatile int16_t    coderFreqAtt;          // frequency input attenuator value (0-MAX_CTL_ATT)
+    volatile int16_t    coderFreqAtt;          // frequency input attenuator value (0-MAX_ATT_CODER_VAL)
 
     volatile float      filterFrequency;       // current cutoff frequency
     volatile int16_t    coderFilterFreq;       // filterFrequency coder value
-    volatile int16_t    coderFilterFreqAtt;    // cutoff input attenuator value (0->MAX_CTL_ATT)
-    volatile int16_t    coderFilterLevAtt;     // filter input level attenuator, (0->MAX_CTL_ATT ; MAX_CTL_ATT = unity gain).
-    volatile int16_t    coderFilterRes;        // manual resonance setting (0->MAX_CTL_ATT)
-    volatile int16_t    coderFilterResAtt;     // resonance input attenuator value (0->MAX_CTL_ATT)
+    volatile int16_t    coderFilterFreqAtt;    // cutoff input attenuator value (0->MAX_ATT_CODER_VAL)
+    volatile int16_t    coderFilterLevAtt;     // filter input level attenuator, (0->MAX_ATT_CODER_VAL ; MAX_ATT_CODER_VAL = unity gain).
+    volatile int16_t    coderFilterRes;        // manual resonance setting (0->MAX_ATT_CODER_VAL)
+    volatile int16_t    coderFilterResAtt;     // resonance input attenuator value (0->MAX_ATT_CODER_VAL)
 
     // --- filtre : fonctionnement réel, lu/écrit par fillVoiceBuffer_mono ---
     VoiceFilter filter;                        // per-stage state (z[]), persists across buffers
@@ -92,14 +92,14 @@ struct Voice {
 
     volatile uint8_t    cycleR;                // duty cycle value (somme coderCycleR et ctl_input_val)
     volatile uint8_t    coderCycleR;           // duty cycle coder value -64/+64 coder value
-    int16_t             coderCycleRAtt;        // duty cycle input attenuator value (0-MAX_CTL_ATT)
+    int16_t             coderCycleRAtt;        // duty cycle input attenuator value (0-MAX_ATT_CODER_VAL)
 
     volatile int16_t    coderReverb;           // reverb send level coder
     volatile int16_t    coderEcho;             // echo send level coder
     volatile int16_t    coderReverbAtt;        // reverb send input attenuator
     volatile int16_t    coderEchoAtt;          // echo send input attenuator
     volatile int16_t    echoLevel;             // echo send level 0..0x7fff, computed by setVoiceEcho
-    volatile int16_t    revbLevel;             // echo send level 0..0x7fff, computed by setVoiceRevb    
+    volatile int16_t    revbLevel;             // reverb send level 0..0x7fff, computed by setVoiceRevb    
 
     int32_t     sqrTh;
     
@@ -145,4 +145,4 @@ void lfosInit();
 
 int32_t ctlCombine(int32_t coder,int32_t att,int16_t input,uint8_t inShift,int32_t lo,int32_t hi);
 
-#endif  //_FREQUENCES_H_
+#endif  //_FREQUENCES_H_

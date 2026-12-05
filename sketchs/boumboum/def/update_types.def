@@ -1,4 +1,5 @@
-/* types names for normalization scheme of control inputs values */
+/* update types of the control inputs (enum Update_types, const.h): ctl_input_update_type[] holds one of them for every input,
+   and update_inputs uses it to choose the computation of the input (one case per type) */
 
     X(NOTHING_,"NTHG")
     X(VCE_FREQ,"OFRQ")

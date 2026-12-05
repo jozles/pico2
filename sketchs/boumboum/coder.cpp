@@ -72,7 +72,7 @@ static_assert((CODER_ACC_MAX & (CODER_ACC_MAX-1))==0 && CODER_ACC_MAX>=16,"CODER
 static_assert(CODER_ACC_T1>CODER_ACC_T2 && CODER_ACC_T2>CODER_ACC_T3,"CODER_ACC_T1 > CODER_ACC_T2 > CODER_ACC_T3");
 static_assert(CODER_COARSE_TOUCH<CODER_NB,"CODER_COARSE_TOUCH must be a touch button number (below CODER_NB)");
 static_assert(VCES_MAX_FREQ_CODERS>=CODER_PITCH_MIN_MAXI && LFOS_MAX_FREQ_CODERS>=CODER_PITCH_MIN_MAXI,"the frequency coders must reach CODER_PITCH_MIN_MAXI");
-static_assert(MAX_CTL_ATT<CODER_PITCH_MIN_MAXI,"an attenuator must stay below CODER_PITCH_MIN_MAXI");
+static_assert(MAX_ATT_CODER_VAL<CODER_PITCH_MIN_MAXI,"an attenuator must stay below CODER_PITCH_MIN_MAXI");
 
 // size of one detent, signed: on a frequency coder (maxi >= CODER_PITCH_MIN_MAXI) with the coarse touch button held,
 // CODER_COARSE_PITCH (one semitone) ; otherwise x1, x4, x16 or CODER_ACC_MAX depending on the time since the previous detent,

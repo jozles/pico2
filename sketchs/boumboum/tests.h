@@ -15,6 +15,7 @@ void test_ws();
 void cablage();
 
 void test_reverb();
+void test_synth_level();
 
 
 

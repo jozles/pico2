@@ -212,9 +212,10 @@ static uint8_t* put_color(uint8_t* p, uint16_t fg, uint16_t bg)
     return p;
 }
 
+// mult: font number of the P order (protocole.h, section 6): 0 = small 6 x 10, 1 = 8 x 16, 2 = 16 x 32, 3 and 4 = enlarged
 static uint8_t* put_font(uint8_t* p, int8_t mult)
 {
-    if (mult < 1) { mult = 1; }
+    if (mult < LNK_FONT_SMALL) { mult = LNK_FONT_SMALL; }
     if (mult > LNK_FONT_MAX) { mult = LNK_FONT_MAX; }
     if (state_known && (uint8_t)mult == last_mult) { return p; }
     p = put_hdr(p, LNK_CMD_FONT, 1);

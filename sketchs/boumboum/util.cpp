@@ -20,10 +20,14 @@
 #include "frequences.h"
 #include "leds.h"
 #include "screen.h"
+#ifndef ST7789
+#include "display_esp.h"
+#endif
 #include "menus.h"
 #include "input_tables_management.h"
 #include "sound_level_management.h"
 #include "miscControls.h"
+#include "sequencer.h"
 
 #ifdef ST7789
 #include "st7789.h"
@@ -71,11 +75,14 @@ extern uint16_t lfmCoder[LFM_INPUTS_NB][MAX_LFM];
 extern uint16_t lfmCoderAtt[LFM_INPUTS_NB][MAX_LFM];
 extern int16_t  lfm_ctl_input_id[LFM_INPUTS_NB][MAX_LFM];
 
-extern int16_t  ctl_input_srce[LFM_INPUTS_NB];
 //extern char     ctl_input_name[TOTAL_INPUTS_ID_REAL][IN_OUT_NAME_LEN]; 
 //extern char     ctl_output_name[MAX_OUTPUTS][IN_OUT_NAME_LEN];
 
 volatile uint32_t millisCounter;
+
+extern const uint8_t seqModePict[SEQ_PICTOS_NB][SEQ_PICTOS_BYTES];     // sequencer mode pictograms (pictos.cpp)
+extern const uint8_t gatePict[GATE_PICTO_BYTES];                        // active gate pictogram (pictos.cpp)
+extern const uint8_t runPict[RUN_PICTO_BYTES];                          // running sequencer pictogram (pictos.cpp)
 
 #define R1 6
 #define R2 8
@@ -318,6 +325,15 @@ void setup(){
     // ****** global irq (disp+ws) ******
     init_global_dma_irq();
 
+#ifndef ST7789
+    // ****** sequencer mode pictograms: loaded in the ESP as numbers SEQ_PICTO_FIRST + mode ******
+    for(uint8_t i=0;i<SEQ_PICTOS_NB;i++){
+        if(!lnk_icon_load(SEQ_PICTO_FIRST+i,SEQ_PICTOS_SIZE_W,SEQ_PICTOS_SIZE_H,seqModePict[i])){printf("pictogram %u not loaded\n",i);}
+    }
+    if(!lnk_icon_load(GATE_PICTO,GATE_PICTO_W,GATE_PICTO_H,gatePict)){printf("gate pictogram not loaded\n");}
+    if(!lnk_icon_load(RUN_PICTO,RUN_PICTO_W,RUN_PICTO_H,runPict)){printf("run pictogram not loaded\n");}
+#endif
+
     // ****** button(s) ******
     irq_button_init(BUTTON_PIN);
     emergency_button_init(MUXED_TOUCH_PIN);
@@ -343,6 +359,9 @@ void setup(){
     // ****** lmuxs *******
     lf_mixer_init();
 
+    // ****** sequencers ******
+    seqInit();                      // after objects_table_init: setSeqGain reads the id of the level input
+
     // ****** 1kHZ irq ******
     init_pwm_timer_1khz();          // init engine for millitimers+coders+lfos+adsr
 
@@ -359,7 +378,15 @@ void setup(){
 
     pwm_timer_1khz_enable(true);    // start millicounter, coders, buttons, lfos, adsr 
 
+#ifndef ST7789
+    // test of the codes inside a text: "tb" in green, then the gate pictogram, red while waiting, green after the touch (38 characters + 6 pixels: 310 pixels)
+    char waitLine[64];
+    snprintf(waitLine,sizeof(waitLine),"pico2 running, waiting %c%ctb%c to continue %c%c",
+             LNK_TXT_FG,LNK_PAL_CODE(LNK_PAL_GREEN),LNK_TXT_KCOL,LNK_ICON_MIDDLE,LNK_ICON_CODE(GATE_PICTO));
+    display(0,220,waitLine,COL_RED,COL_BLACK,1);
+#else
     display(0,220,"pico2 running ... waiting tb to continue",COL_RED,COL_BLACK,1);
+#endif
 
     // ****** scope check ******
     //scope(voicesScopeDataBuffer,voices[0].frequency,14,true,true,0,0,true);    // scope mode_calcul
@@ -375,6 +402,12 @@ void setup(){
         ledblinkn(3);
     }
     gpio_irq_set=false;
+#ifndef ST7789
+    snprintf(waitLine,sizeof(waitLine),"pico2 running, waiting %c%ctb%c to continue %c%c%c%c",          // the same line, pictogram in green
+             LNK_TXT_FG,LNK_PAL_CODE(LNK_PAL_GREEN),LNK_TXT_KCOL,LNK_TXT_FG,LNK_PAL_CODE(LNK_PAL_GREEN),LNK_ICON_MIDDLE,LNK_ICON_CODE(GATE_PICTO));
+    display(0,220,waitLine,COL_RED,COL_BLACK,1);
+    delay_ms(2000);
+#endif
     
     // ****** hello ******
     tft_fill_rect_blank(0,0,TFT_H,TFT_W);
