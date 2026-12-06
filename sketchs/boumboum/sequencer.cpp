@@ -40,6 +40,8 @@ uint8_t     seqCount[MAX_SEQ];                                   // clocks count
 int16_t     seqOutVal[MAX_SEQ][SEQ_OUTPUTS_NB];                  // last value sent on every output: an output is sent only when it changes
 volatile bool seqLedsDirty[MAX_SEQ];                            // the step played or the window changed: seqPoll (main loop) draws the LEDs again
 uint8_t     seqRunShown[MAX_SEQ];                                // run bit at the last seqPoll: a change is reported to the menu (triangle of the line)
+uint16_t    seqRndLeft[MAX_SEQ];                                 // RND modes: steps of the window not played yet in the current draw (bit p for step p)
+static uint32_t seqRndState=1;                                   // state of the xorshift generator of the RND modes (never 0)
 
 int16_t     seq_ctl_input_id[MAX_SEQ][SEQ_INPUTS_NB];
 int16_t     seq_ctl_output_id[MAX_SEQ][SEQ_OUTPUTS_NB];
@@ -90,6 +92,7 @@ void __not_in_flash_func(setSeqStepCoder)(uint8_t seq,uint8_t chan,uint8_t step,
 void seqInit()
 {
     printf("%u sequencers init\n",MAX_SEQ);
+    seqRndState=time_us_32()|1;                                             // the draws change at every start-up ; 0 would stop the generator
     for(uint8_t s=0;s<MAX_SEQ;s++){
         seqStatus[s]=SEQ_S_HALTED|SEQ_S_UP;
         for(uint8_t c=0;c<SEQ_CHANNEL_NB;c++){seqChanCtl[s][c]=1;}
@@ -103,6 +106,7 @@ void seqInit()
         setSeqCoders(s,0,0,SEQM_UP_FR,SEQ_STEP_NB);
         seqRestart(s);                                                      // after setSeqCoders: needs the mode and the window
         seqRunShown[s]=seqStatus[s] & SEQ_S_RUN_BIT;
+        seqRndLeft[s]=0;
         seqLedsDirty[s]=true;                                               // first drawing of the LEDs at the first seqPoll
     }
 }
@@ -113,7 +117,9 @@ void seqInit()
 // course: seqStepsNb clocks ; the counter moves inside the window seqFirstStep..seqLastStep:
 //      UP and DOWN modes: at an edge of the window it goes on from the other edge
 //      round-trip modes (UD, DU): it turns back at the edges, without playing an edge step twice ; a window of one step: it stays on it
-//      start of a course: seqFirstStep going up (UP, UD, RND), seqLastStep going down (DOWN, DU)
+//      RND modes: draw without replacement: every step of the window is played once, in a random order, before a step can come back ;
+//          a new draw never starts with the step just played (no step heard twice in a row) ; a window of one step: it stays on it
+//      start of a course: seqFirstStep going up (UP, UD), seqLastStep going down (DOWN, DU), a new draw (RND)
 // before the first step the count is SEQ_CNT_IDLE: the first clock plays the start step of the course
 // end of a course (seqStepsNb clocks): continuous modes start a new course ; one-way modes stop (run bit cleared) and go back to SEQ_CNT_IDLE,
 //      so that the next start plays a whole course ; a manual stop is a pause: the next start goes on from the step where it stopped
@@ -200,6 +206,43 @@ void __not_in_flash_func(seqClockOff)(uint8_t seq)
     seqGatesOff(seq);
 }
 
+// xorshift generator: a few shifts and exclusive ors on a 32-bit word give a sequence of numbers that look random
+static inline uint32_t seqRnd()
+{
+    uint32_t x=seqRndState;
+    x^=x<<13;
+    x^=x>>17;
+    x^=x<<5;
+    seqRndState=x;
+    return x;
+}
+
+// RND modes: next step, drawn among the steps of the window not played yet in the current draw
+// when they have all been played, a new draw starts, without the step just played for its first step
+static uint8_t seqRndPick(uint8_t seq)
+{
+    const uint8_t first=seqFirstStep[seq];
+    const uint8_t last=seqLastStep[seq];
+    if(first>=last){return first;}                                          // a window of one step: it stays on it
+    const uint16_t window=(uint16_t)(((1u<<(last+1))-1) & ~((1u<<first)-1));   // bits first..last
+    uint16_t left=seqRndLeft[seq] & window;                                 // the window may have changed since the last draw
+    uint16_t cand=left;
+    if(left==0){                                                            // new draw: every step of the window
+        left=window;
+        cand=(uint16_t)(left & ~(1u<<seqStep[seq]));                        // but not the step just played for the first one
+    }
+    uint8_t k=(uint8_t)(seqRnd()%(uint32_t)__builtin_popcount(cand));     // rank of the step drawn among the candidates
+    uint8_t p=first;
+    for(;p<=last;p++){
+        if(cand & (1u<<p)){
+            if(k==0){break;}
+            k--;
+        }
+    }
+    seqRndLeft[seq]=(uint16_t)(left & ~(1u<<p));
+    return p;
+}
+
 // next step inside the window, according to the mode (the count has already moved on)
 static inline void seqMove(uint8_t seq)
 {
@@ -208,6 +251,11 @@ static inline void seqMove(uint8_t seq)
     uint8_t* step=&seqStep[seq];
     uint8_t* st=&seqStatus[seq];
 
+    switch(seqMode[seq]){
+        case SEQM_RND_FR:
+        case SEQM_RND_OW:   *step=seqRndPick(seq);return;                   // drawn: seqRndPick keeps to the window
+        default:            break;
+    }
     if(*step<first || *step>last){*step=seqStartsDown(seqMode[seq])?last:first;return;}   // the window moved away from the step
     switch(seqMode[seq]){
         case SEQM_UP_FR:
@@ -226,8 +274,6 @@ static inline void seqMove(uint8_t seq)
                                 else{(*step)--;}
                             }
                             break;
-        case SEQM_RND_FR:                                                   // to come: the counter stays on the start step
-        case SEQM_RND_OW:
         default:            break;
     }
 }
@@ -256,7 +302,11 @@ void __not_in_flash_func(seqUpdate)(uint8_t seq)
 
     if(seqCount[seq]==SEQ_CNT_IDLE){                                        // first step of a course
         seqCount[seq]=0;
-        seqStep[seq]=seqStartsDown(mode)?seqLastStep[seq]:seqFirstStep[seq];
+        if(mode==SEQM_RND_FR || mode==SEQM_RND_OW){
+            seqRndLeft[seq]=0;                                              // a new draw for every course
+            seqStep[seq]=seqRndPick(seq);
+        }
+        else{seqStep[seq]=seqStartsDown(mode)?seqLastStep[seq]:seqFirstStep[seq];}
     }
     else{
         seqCount[seq]++;

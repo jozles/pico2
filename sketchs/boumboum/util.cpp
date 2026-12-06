@@ -83,6 +83,8 @@ volatile uint32_t millisCounter;
 extern const uint8_t seqModePict[SEQ_PICTOS_NB][SEQ_PICTOS_BYTES];     // sequencer mode pictograms (pictos.cpp)
 extern const uint8_t gatePict[GATE_PICTO_BYTES];                        // active gate pictogram (pictos.cpp)
 extern const uint8_t runPict[RUN_PICTO_BYTES];                          // running sequencer pictogram (pictos.cpp)
+extern const uint8_t mmRightPict[MM_PICTO_BYTES];                       // mapping menu: triangle pointing right (pictos.cpp)
+extern const uint8_t mmLeftPict[MM_PICTO_BYTES];                        // mapping menu: triangle pointing left (pictos.cpp)
 
 #define R1 6
 #define R2 8
@@ -332,6 +334,8 @@ void setup(){
     }
     if(!lnk_icon_load(GATE_PICTO,GATE_PICTO_W,GATE_PICTO_H,gatePict)){printf("gate pictogram not loaded\n");}
     if(!lnk_icon_load(RUN_PICTO,RUN_PICTO_W,RUN_PICTO_H,runPict)){printf("run pictogram not loaded\n");}
+    if(!lnk_icon_load(MM_RIGHT_PICTO,MM_PICTO_W,MM_PICTO_H,mmRightPict)){printf("mapping right pictogram not loaded\n");}
+    if(!lnk_icon_load(MM_LEFT_PICTO,MM_PICTO_W,MM_PICTO_H,mmLeftPict)){printf("mapping left pictogram not loaded\n");}
 #endif
 
     // ****** button(s) ******

@@ -185,9 +185,9 @@ char      ctl_output_name[MAX_OUTPUTS_REAL][IN_OUT_NAME_LEN];    // name of ever
 int16_t   ctl_output_id_chain[MAX_OUTPUTS_REAL];                 // first input connected to every output (NO_LINK if none)
 uint8_t   ctl_output_objects_nb[OBJECT_TYPES_NB];
 
-// ***** objets *****
+// ***** objets ***** (extern: names also read by the mapping menu, menus.cpp)
 
-const char objects_names[][OBJECTS_NAME_LEN]={         
+extern const char objects_names[][OBJECTS_NAME_LEN]={         
     #define Z(name,text) text,
     #include "objects.def"   
     #undef Z   
@@ -195,79 +195,79 @@ const char objects_names[][OBJECTS_NAME_LEN]={
 
 // ***** noms des entrées/sorties des objets *****
 
-const char lfo_inputs_names[][OBJ_IO_NAME_LEN]={         
+extern const char lfo_inputs_names[][OBJ_IO_NAME_LEN]={         
     #define X(name,text) text,
     #include "lfos_inputs_names.def"   
     #undef X   
 };
 
-const char voices_inputs_names[][OBJ_IO_NAME_LEN]={
+extern const char voices_inputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "vces_inputs_names.def"   
     #undef X   
 };
 
-const char adsr_inputs_names[][OBJ_IO_NAME_LEN]={
+extern const char adsr_inputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "adsr_inputs_names.def"   
     #undef X   
 };
 
-const char lfm_inputs_names[][OBJ_IO_NAME_LEN]={
+extern const char lfm_inputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "lfm_inputs_names.def"   
     #undef X   
 };
 
-const char rev_inputs_names[][OBJ_IO_NAME_LEN]={
+extern const char rev_inputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "rev_inputs_names.def"   
     #undef X   
 };
 
-const char echo_inputs_names[][OBJ_IO_NAME_LEN]={
+extern const char echo_inputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "echo_inputs_names.def"   
     #undef X   
 };
 
-const char seq_inputs_names[][OBJ_IO_NAME_LEN]={
+extern const char seq_inputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "sequencer_inputs_names.def"
     #undef X
 };
 
-const char lfo_outputs_names[][OBJ_IO_NAME_LEN]={
+extern const char lfo_outputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "lfos_outputs_names.def"   
     #undef X   
 };
 
-const char vces_outputs_names[][OBJ_IO_NAME_LEN]={
+extern const char vces_outputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "vces_outputs_names.def"   
     #undef X   
 };
 
-const char adsr_outputs_names[][OBJ_IO_NAME_LEN]={
+extern const char adsr_outputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "adsr_outputs_names.def"   
     #undef X   
 };
 
-const char tbut_outputs_names[][OBJ_IO_NAME_LEN]={
+extern const char tbut_outputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "tbut_outputs_names.def"   
     #undef X   
 };
 
-const char lfm_outputs_names[][OBJ_IO_NAME_LEN]={
+extern const char lfm_outputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "lfm_outputs_names.def"   
     #undef X   
 };
 
-const char seq_outputs_names[][OBJ_IO_NAME_LEN]={
+extern const char seq_outputs_names[][OBJ_IO_NAME_LEN]={
     #define X(name,text) text,
     #include "sequencer_outputs_names.def"
     #undef X

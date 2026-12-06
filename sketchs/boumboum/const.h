@@ -7,7 +7,7 @@
 
 #include "rc_33tables.h"
 
-#define VERSION "v1.57"
+#define VERSION "v1.59"
 
 #define PI 3.14159265359
 
@@ -169,6 +169,23 @@ typedef enum {
 #define SUB_MENU_SWITCH 15              // in every first-level menu, the switch of this coder opens the sub-menu of the line (sequencers: channel menu)
 #define SEQ_START_STOP_SW 16            // sequencers menu: start / stop of the sequencer of the line
 #define SEQ_RESET_SW 17                 // sequencers menu: reset of the counter of the sequencer of the line
+
+// mapping menu (MAPPING_2): line MM_IN_LINE describes an input, line MM_OUT_LINE an output ; 3 fields per line
+#define MM_LINES        2
+#define MM_OUT_LINE     0               // the output on top
+#define MM_IN_LINE      1               // the input below ; the cursor is on it when the menu opens
+#define MM_OBJ_CODER    15              // type of object (objects.def) ; its switch connects / disconnects
+#define MM_NUMOBJ_CODER 16              // number of the object
+#define MM_NUMIO_CODER  17              // number of the input (line MM_IN_LINE) or of the output (line MM_OUT_LINE)
+#define MM_EMPTY        0xFF            // empty field
+#define MM_FONT         2               // font of the lines (16 x 32: the largest that holds a line in 320 pixels)
+#define MM_TYPE_CHARS   (OBJECTS_NAME_LEN-2)    // field widths, in characters: name of the type (6)
+#define MM_NUM_CHARS    2                       // number of the object
+#define MM_IO_CHARS     OBJ_IO_NAME_LEN         // name of the input or output (4 characters, 5 with the channel of a sequencer)
+#define MM_LINE_CHARS   (MM_TYPE_CHARS+1+MM_NUM_CHARS+1+MM_IO_CHARS+1)   // the 3 fields and their spaces, before the triangle
+#define MM_LINE_CELLS   (MM_LINE_CHARS+2)       // a line on the screen: the fields, the triangle (or a space) and a last space
+#define MM_LINE_GAP     8               // pixels between the 2 lines
+#define MM_Y_CENTER     (TFT_H/3)       // vertical centre of the 2 lines
 
 #define MAX_STEP_FRA 65536  // décimales ratio sampleFreq/currFreq/adsr
 
@@ -447,6 +464,12 @@ static_assert(GATE_PICTO >= SEQ_PICTO_FIRST + SEQ_PICTOS_NB, "the gate pictogram
 #define RUN_PICTO_W             8                               // one character cell of font 1 wide: the text after it does not move
 #define RUN_PICTO_H             9
 #define RUN_PICTO_BYTES         (((RUN_PICTO_W) + 7) / 8 * (RUN_PICTO_H))       // 9
+#define MM_RIGHT_PICTO          22                              // mapping menu: triangle pointing right, end of the output line (mmRightPict, pictos.cpp)
+#define MM_LEFT_PICTO           23                              // mapping menu: triangle pointing left, end of the input line (mmLeftPict, pictos.cpp)
+#define MM_PICTO_W              16                              // an equilateral triangle: one character cell of font 2 wide (LNK_FONT32_W)
+#define MM_PICTO_H              15
+#define MM_PICTO_BYTES          (((MM_PICTO_W) + 7) / 8 * (MM_PICTO_H))         // 30
+static_assert(MM_RIGHT_PICTO > RUN_PICTO && MM_LEFT_PICTO > RUN_PICTO && MM_RIGHT_PICTO != MM_LEFT_PICTO, "the pictograms of the mapping menu must have numbers of their own");
 
 /* inputs/outputs */
 
