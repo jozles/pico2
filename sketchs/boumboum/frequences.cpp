@@ -76,7 +76,7 @@ uint16_t    lfosCycleR[MAX_LFO];                      // cycle ratio
 uint16_t    lfosCoderCycleR[MAX_LFO];                 // cycle ratio coder value -64/+64
 bool        lfoSqLast[MAX_LFO];
 
-uint8_t     lfoLeds[MAX_LFO];                     // =WSLEDON&GREEN;lfoLedsMask[l]=true;setWsLeds(lfoLeds,LFO_LEDS_POS,LFO_NB_LEDS,lfoLedsMask);
+uint8_t     lfoLeds[MAX_LFO];                     // LED of every lfo (the first LFOS_WS_2SHOW ones are shown, from LFOS_FIRST_LED)
 bool        lfoLedsMask[MAX_LFO];
 
 uint16_t    lfosCoderCycleRAtt[MAX_LFO];              // cycle ratio input attenuator value
@@ -585,7 +585,7 @@ void lfosInit(){
 
         lfoTime=0;
     }
-    setWsLeds(lfoLeds,LFO_LEDS_POS,LFO_LEDS_NB,lfoLedsMask);    
+    setWsLeds(lfoLeds,LFOS_FIRST_LED,LFOS_WS_2SHOW,lfoLedsMask);    
     //memset(lfoScopeBuffer,0x0000,sizeof(lfoScopeBuffer));
 
 }
@@ -649,11 +649,11 @@ void __not_in_flash_func(lfosHandler)()
         if (__builtin_expect(out_id != NO_LINK, 0)){update_inputs(out_id,c3);}
 
         const bool on = (c3 >= 0);
-        if(__builtin_expect(on!=lfoSqLast[l],false) && l<LFO_LEDS_NB){
+        if(__builtin_expect(on!=lfoSqLast[l],false) && l<LFOS_WS_2SHOW){
             uint8_t led[]={WSLEDOFF,WSLEDON};
             lfoSqLast[l]=on;
             lfoLeds[l]=led[on]|LFO_WS_COL;
-            setWsLeds(lfoLeds+l,LFO_LEDS_POS+l,1,lfoLedsMask);
+            setWsLeds(lfoLeds+l,LFOS_FIRST_LED+l,1,lfoLedsMask);
         }
 
         

@@ -17,6 +17,8 @@ void cablage();
 void test_reverb();
 void test_synth_level();
 
-
+void testSeqCk(uint8_t seq,bool up,bool down);      // TEST_SEQ: clock input of a sequencer (interrupt)
+void testSeqUpd(uint8_t seq);                       // TEST_SEQ: seqUpdate called (interrupt)
+void testSeqPrint();                                // TEST_SEQ: one line in the console every second (main loop)
 
 #endif // _TESTS_H_

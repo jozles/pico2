@@ -251,7 +251,7 @@ typedef enum {
 #define DIM_COEFS       {0, 2, 6, 16, 32, 64, 128, 256}  // brightness levels 0..7, factor /256
 #define WS_LATCH_US     600         // min time between end of ws DMA and next transfer (PIO FIFO + LED latch)
 
-#define NBLEDS          19          // LEDs on the strip
+#define NBLEDS          51          // LEDs on the strip (50 on the proto): ADSR, LFO, touch buttons, then the sequencers
 #define SPEC            16          // ws_show_3: width of the moving light spot
 #define MINCOL          2           // ws_show_3: first colour of the cycle (skips off and white)
 #define COLCYCLENB      2           // ws_show_3: strip turns before changing colour
@@ -302,15 +302,21 @@ typedef enum {
 #define WSLEDON 0x60
 #define WSLEDOFF 0x20
 #define ADSR_WS_COL WS_COL_RED
-#define ADSR_LEDS_NB 4
-#define ADSR_LEDS_POS 0
 #define LFO_WS_COL WS_COL_BLUE
-#define LFO_LEDS_NB 6
-#define LFO_LEDS_POS ADSR_LEDS_POS+ADSR_LEDS_NB
-#define TB_LEDS_NB   8
-#define TB_LEDS_POS  11
+// LEDs of the strip, one block after the other: xxx_WS_2SHOW objects shown, from xxx_FIRST_LED
+#define ADSR_WS_2SHOW   5                                   // ADSR 0..4
+#define ADSR_FIRST_LED  0
+#define LFOS_WS_2SHOW   6                                   // LFO 0..5
+#define LFOS_FIRST_LED  (ADSR_FIRST_LED+ADSR_WS_2SHOW)
+#define TB_WS_2SHOW     8                                   // touch buttons 0..7
+#define TB_FIRST_LED    (LFOS_FIRST_LED+LFOS_WS_2SHOW)
+#define SEQ_WS_2SHOW    SEQ_STEP_NB                         // LEDs per sequencer: one per step
+#define SEQ_FIRST_LED   (TB_FIRST_LED+TB_WS_2SHOW)          // sequencer s: from SEQ_FIRST_LED + s * SEQ_WS_2SHOW
 #define TB_LED_STRONG 3             // brightness (0..7) of a lit touch button LED ; mute LED: red while the sound is off, green while it runs
 #define TB_LED_WEAK   0             // brightness of an unlit touch button LED
+#define SEQ_LED_COL     WS_COL_BLUE                        // LEDs of the steps of a sequencer: the steps of the window, the step played brighter
+#define SEQ_LED_STRONG  4                                   // brightness (0..7) of the step played
+#define SEQ_LED_WEAK    0                                   // brightness of the other steps of the window (the steps outside the window are off)
 
 /* I2S */
 
@@ -392,6 +398,7 @@ static_assert(((ECHO_BUF_LEN * 2) % 4) == 0, "the DMA clears bufEcho with 32-bit
 //#define TEST_CODERS                                             // coder test: test_coders(), log of the states read by the coder handler
 //#define CODER_LOG_LEN     256                                   // coder test: entries of the log (power of 2)
 //#define TEST_SYNTH_LEVEL                                        // general level test: test_synth_level(), touch button 5 starts every step
+//#define TEST_SEQ                                                // sequencer test: every second, the console shows what the clock input of SEQ0 receives (testSeqPrint, tests.cpp)
 
 /* sequencer */
 
@@ -409,9 +416,21 @@ enum Seq_modes {
         SEQM_RND_OW,
         SEQ_MODES_NB
 };
-#define SEQ_STEP_NB     32
+// status word of a sequencer (seqStatus, sequencer.cpp): one bit per state ; test: (seqStatus[s] & SEQ_S_xxx_BIT) == SEQ_S_yyy
+#define SEQ_S_RUN_BIT   0x01                    // run bit: toggled by the start/stop switch and the start/stop input, cleared at the end of a one-way course
+#define SEQ_S_HALTED    0x00
+#define SEQ_S_RUNNING   0x01
+#define SEQ_S_DIR_BIT   0x02                    // direction of the counter (round-trip modes ; set at the start of every course)
+#define SEQ_S_UP        0x00
+#define SEQ_S_DOWN      0x02
+#define SEQ_TRIG_TLEV   1                       // trigger level of the start/stop and clock inputs (same as ADSR_START_TLEV)
 #define SEQ_SEG_STEPS   8                       // steps of a segment: one step coder each in the channel menu
-static_assert((SEQ_STEP_NB % SEQ_SEG_STEPS) == 0, "SEQ_STEP_NB must be a multiple of SEQ_SEG_STEPS");
+#define SEQ_SEG_NB      2                       // segments of a sequencer
+#define SEQ_STEP_NB     (SEQ_SEG_NB*SEQ_SEG_STEPS)
+#define SEQ_STEP_SHIFT  __builtin_ctz(SEQ_STEP_NB)              // counter output: step << (15 - SEQ_STEP_SHIFT)
+static_assert(SEQ_STEP_NB == (1 << SEQ_STEP_SHIFT), "SEQ_STEP_NB must be a power of 2 (counter output)");
+#define SEQ_CNT_IDLE    0xFF                                    // seqCount before the first step of a course (after a reset or the end of a one-way course)
+static_assert(SEQ_STEP_NB < SEQ_CNT_IDLE, "SEQ_CNT_IDLE must not be a count of steps");
 
 #define SEQ_PICTOS_SIZE_W       32
 #define SEQ_PICTOS_SIZE_H       16
@@ -656,5 +675,10 @@ static_assert(COLNB == LNK_PAL_NB, "the LED colours (colPal) and the palette of 
 #endif  //  ndef ST7789
 
 #define LINE_SIZE           (TFT_W/CHAR_W)      // characters per line at size 1
+
+// LEDs of the strip (WS2812): every block must hold its objects, and the whole strip NBLEDS
+static_assert(ADSR_WS_2SHOW <= MAX_ADSR && LFOS_WS_2SHOW <= MAX_LFO && TB_WS_2SHOW <= MAX_TBUT, "more LEDs than objects");
+static_assert(MUTE_TBUT < TB_WS_2SHOW && SEQ_TBUT < TB_WS_2SHOW, "the mute and sequencer touch buttons must have a LED");
+static_assert(SEQ_FIRST_LED + MAX_SEQ*SEQ_WS_2SHOW <= NBLEDS, "the LEDs of the sequencers go beyond NBLEDS");
 
 #endif  // _CONST_H_

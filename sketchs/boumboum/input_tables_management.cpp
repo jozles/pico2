@@ -11,9 +11,13 @@
 #include "std_utils.h"
 
 #include "hardware/sync.h"
+#ifdef TEST_SEQ
+#include "tests.h"
+#endif
 
 extern int16_t   seq_ctl_input_id[][SEQ_INPUTS_NB];
 extern int16_t   seq_ctl_output_id[MAX_SEQ][SEQ_OUTPUTS_NB];
+extern uint8_t   seqStatus[MAX_SEQ];
 
 extern uint8_t   adsrStatus[MAX_ADSR];
 extern uint32_t  adsrCurrEch[MAX_ADSR];
@@ -280,6 +284,9 @@ bool init_objects_outputs(void)
     {
         for(uint8_t outs=0;outs<LFO_OUTPUTS_NB;outs++)
         {
+            if(curr_output>=MAX_OUTPUTS_REAL){                                 // checked before any write: curr_output must be a valid index
+                printf("1-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
+                return false;}
             ctl_output_id_chain[curr_output]=NO_LINK;
             lfo_ctl_output_id[lfo][outs]=curr_output;
             if(outs<LFO_OUTPUTS_NB){
@@ -289,9 +296,6 @@ bool init_objects_outputs(void)
                 memcpy(ctl_output_name[curr_output],buf,IN_OUT_NAME_LEN);
             }
             curr_output++;
-            if(curr_output>=MAX_OUTPUTS_REAL){
-                printf("1-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
-                return false;}
         }
     }
 
@@ -300,6 +304,9 @@ bool init_objects_outputs(void)
     {
         for(uint8_t outs=0;outs<ADSR_OUTPUTS_NB;outs++)
         {        
+            if(curr_output>=MAX_OUTPUTS_REAL){                                 // checked before any write: curr_output must be a valid index
+                printf("2-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
+                return false;}
             ctl_output_id_chain[curr_output]=NO_LINK;
             adsr_ctl_output_id[adsr][outs]=curr_output;
             if(outs<ADSR_OUTPUTS_NB){
@@ -309,9 +316,6 @@ bool init_objects_outputs(void)
                 memcpy(ctl_output_name[curr_output],buf,IN_OUT_NAME_LEN);
             }       
             curr_output++;
-            if(curr_output>=MAX_OUTPUTS_REAL){
-                printf("2-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
-                return false;}
         }        
     }
 
@@ -320,6 +324,9 @@ bool init_objects_outputs(void)
     {
         for(uint8_t outs=0;outs<TBUT_OUTPUTS_NB;outs++)
         {        
+            if(curr_output>=MAX_OUTPUTS_REAL){                                 // checked before any write: curr_output must be a valid index
+                printf("3-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
+                return false;}
             ctl_output_id_chain[curr_output]=NO_LINK;
             tbut_ctl_output_id[tbut][outs]=curr_output;
             if(outs<TBUT_OUTPUTS_NB){
@@ -329,9 +336,6 @@ bool init_objects_outputs(void)
                 memcpy(ctl_output_name[curr_output],buf,IN_OUT_NAME_LEN);
             }       
             curr_output++;
-            if(curr_output>=MAX_OUTPUTS_REAL){
-                printf("3-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
-                return false;}
         }        
     }
 
@@ -340,6 +344,9 @@ bool init_objects_outputs(void)
     {
         for(uint8_t lfm=0;lfm<MAX_LFM;lfm++)
         {        
+            if(curr_output>=MAX_OUTPUTS_REAL){                                 // checked before any write: curr_output must be a valid index
+                printf("4-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
+                return false;}
             ctl_output_id_chain[curr_output]=NO_LINK;
             lfm_ctl_output_id[outs][lfm]=curr_output;
             if(outs<LFM_OUTPUTS_NB){
@@ -349,9 +356,6 @@ bool init_objects_outputs(void)
                 memcpy(ctl_output_name[curr_output],buf,IN_OUT_NAME_LEN);
             }
             curr_output++;
-            if(curr_output>=MAX_OUTPUTS_REAL){
-                printf("4-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
-                return false;}
         }        
     }
 
@@ -367,6 +371,9 @@ bool init_objects_outputs(void)
 
         for(uint8_t seq=0;seq<MAX_SEQ;seq++)
         {        
+            if(curr_output>=MAX_OUTPUTS_REAL){                                 // checked before any write: curr_output must be a valid index
+                printf("5-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
+                return false;}
             ctl_output_id_chain[curr_output]=NO_LINK;
             seq_ctl_output_id[seq][outs]=curr_output;
             char buf[IN_OUT_NAME_LEN]={'S','E','Q'};                // "SEQ" + sequencer + name (4 characters) + channel: SEQ0SCHV2 ; without a channel: SEQ0SCNT
@@ -375,9 +382,6 @@ bool init_objects_outputs(void)
             if(chan>=0){buf[8]=(char)('0'+chan);}
             memcpy(ctl_output_name[curr_output],buf,IN_OUT_NAME_LEN);
             curr_output++;
-            if(curr_output>MAX_OUTPUTS_REAL){
-                printf("5-curr_output:%i max:%i\n",curr_output,MAX_OUTPUTS_REAL);
-                return false;}
         }        
     }
 
@@ -599,8 +603,14 @@ uint8_t init_objects_inputs(void)
                     switch(ins){
                         case SEQ_LV:ctl_input_update_type[curr_input]=SEQ_LEV ;break;
                         //case SEQ_CL:ctl_input_update_type[curr_input]=SEQ_C_L ;break;
-                        case SEQ_ST:ctl_input_update_type[curr_input]=SEQ_ST_ ;break;
-                        case SEQ_CK:ctl_input_update_type[curr_input]=SEQ_CK_ ;break;
+                        case SEQ_ST:ctl_input_update_type[curr_input]=SEQ_ST_ ;
+                                    ctl_input_trig[curr_input]=INP_UP_TRIG;
+                                    ctl_input_tlev[curr_input]=SEQ_TRIG_TLEV;
+                                    break;
+                        case SEQ_CK:ctl_input_update_type[curr_input]=SEQ_CK_ ;
+                                    ctl_input_trig[curr_input]=INP_UP_TRIG;
+                                    ctl_input_tlev[curr_input]=SEQ_TRIG_TLEV;
+                                    break;
                         default: break;
                     }          
                         char buf[IN_OUT_NAME_LEN]={'S','E','Q','_'};    // see objName value
@@ -793,14 +803,46 @@ void __not_in_flash_func(update_inputs)(int16_t id,int16_t valeur)  // met à jo
                                 setLfm(object);
                                 }break;
                 case SEQ_LEV :  setSeqGain(object);break;                               // general gain of the sequencer
-                case SEQ_C_L :  {
-
+                case SEQ_C_L :  break;                                                  // channel level inputs (SEQ_CL): set aside (see SEQ_INPUTS_NB, const.h)
+                case SEQ_ST_ :  ctl_input_prev_val[id]=prev;                            // sequencer start/stop: every trigger toggles the run bit
+                                tlev=ctl_input_tlev[id];
+                                switch(ctl_input_trig[id]){
+                                    case INP_NO_TRIG:break;
+                                    case INP_UP_TRIG:
+                                        if(valeur>=tlev && prev<tlev){seqStartStop(object);}
+                                        break;
+                                    case INP_DOWN_TRIG:
+                                        if(valeur<=tlev && prev>tlev){seqStartStop(object);}
+                                        break;
+                                    case INP_U_D_TRIG:
+                                        if((valeur>=tlev && prev<tlev) || (valeur<=tlev && prev>tlev)){seqStartStop(object);}
+                                        break;
+                                    default:break;
                                 }break;
-                case SEQ_ST_ :  {
-
-                                }break;
-                case SEQ_CK_ :  {
-
+                case SEQ_CK_ :  {                                                       // sequencer clock: the active edge plays the next step (while running), the opposite edge drops the gates
+                                    ctl_input_prev_val[id]=prev;
+                                    tlev=ctl_input_tlev[id];
+                                    const bool up=(valeur>=tlev && prev<tlev);
+                                    const bool down=(valeur<=tlev && prev>tlev);
+                                    const bool running=((seqStatus[object] & SEQ_S_RUN_BIT)==SEQ_S_RUNNING);
+#ifdef TEST_SEQ
+                                    testSeqCk(object,up,down);
+#endif
+                                    switch(ctl_input_trig[id]){
+                                        case INP_NO_TRIG:break;
+                                        case INP_UP_TRIG:
+                                            if(up && running){seqUpdate(object);}
+                                            else if(down){seqClockOff(object);}
+                                            break;
+                                        case INP_DOWN_TRIG:
+                                            if(down && running){seqUpdate(object);}
+                                            else if(up){seqClockOff(object);}
+                                            break;
+                                        case INP_U_D_TRIG:                                  // both edges active: seqUpdate drops the gates before raising them
+                                            if((up || down) && running){seqUpdate(object);}
+                                            break;
+                                        default:break;
+                                    }
                                 }break;
                 default: break;
             }

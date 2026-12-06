@@ -144,6 +144,8 @@ while(1){}*/
 
     i2s_start(true);                            // launch sound output
     muteLedUpdate();                            // mute LED: green
+
+    //while(1){fillVoices();ws_show_3(30);};
     
     uint8_t menu=1;
    

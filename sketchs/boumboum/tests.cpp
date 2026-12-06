@@ -275,7 +275,7 @@ void oldTest()
     #define VOICE1 0x40
     #define VOICE2 0x20
     #define VOICE3 0x10
-    uint8_t action=VOICE0|VOICE1|VOICE2;
+    uint8_t action=VOICE0|VOICE1|VOICE3;
 
     uint16_t coderLfo5Hz=calcLfoCoderFreq(5);             //3392;         // 5Hz 
     uint16_t coderLfo5_5Hz=calcLfoCoderFreq(5.5f);        //3392;         // 5Hz 
@@ -283,6 +283,7 @@ void oldTest()
     uint16_t coderLfo3_5sec=calcLfoCoderFreq(1/3.5f);     //1200;
     uint16_t coderLfo7sec=calcLfoCoderFreq(1/7.0f);  
     uint16_t coderLfo8sec=calcLfoCoderFreq(1/8.0f);    
+    uint16_t coderLfo1_5sec=calcLfoCoderFreq(1/1.5f); 
 
     printf("\n========== test-setup 0x%02X ==========\n",action);    
 
@@ -381,7 +382,21 @@ void oldTest()
         //obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VFRQ,objects_first_output_id[LFO______]+lfo*MAX_OUTPUTS_PER_OBJ+lwave);        
     }
 
-    if(action==VOICE3){
+    if((action&VOICE3)!=0){
+        printf("test VOICE3\n");
+        uint8_t voice=3;
+        uint8_t adsr=4;
+        uint8_t lfo=5;
+        uint8_t seq=0;
+        setLfosFrCoders(lfo,coderLfo1_5sec,0); // 1819 0.375hz ; 2239 0.75hz ; 2659 1.5hz ; 3079 3hz ; 3499 6hz
+        setLfosFrequency(lfo);
+        vsetup(voice,calcCoderFreq(220.0f),MAX_ATT_CODER_VAL,0,120,0,0,WSIN);       // 220 Hz, frequency input whole (256), sine level 0, sine input attenuator 120
+        obj_connect(objects_first_input_id[SEQUENCER]+seq*SEQ_INPUTS_NB+SEQ_CK,objects_first_output_id[LFO______]+lfo*LFO_OUTPUTS_NB+LTRI);            // lfo -> clock
+        obj_connect(objects_first_input_id[ADSR_____]+adsr*ADSR_INPUTS_NB+STAR,objects_first_output_id[SEQUENCER]+SEQ_OUT_GATE(0)*MAX_SEQ+seq);        // gate of channel 0 -> adsr
+        obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VFRQ,objects_first_output_id[SEQUENCER]+SEQ_OUT_VALUE(0)*MAX_SEQ+seq);    // value of channel 0 -> frequency
+        obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VSPW,objects_first_output_id[ADSR_____]+adsr*ADSR_OUTPUTS_NB+ADSR_SHAPE); // adsr -> sine level
+        asetup(adsr,2,8,16,16);
+
     }        
     printf("========================================\n");
 
@@ -854,7 +869,7 @@ void test_coders()
 // tbget(tb): next colour (0 to 31, 0 = off) for every LED of the test ; tbget(WS_TEST_TB_END): end of the test
 // the LEDs are written by setWsLeds and sent by bb_leds_handler (1 kHz interrupt, every WS_REFRESH_MS ms)
 
-#define WS_TEST_LEDS     19                                     // LEDs really connected (NBLEDS may be larger)
+#define WS_TEST_LEDS     NBLEDS                                 // the whole strip
 #define WS_TEST_LEVELS   8                                      // LEDs 0 to 7: brightness 0 to 7
 #define WS_TEST_STEP_MS  120                                    // time of the moving LED on each position
 #define WS_TEST_TB_END   6                                      // touch button that ends the test
@@ -1006,6 +1021,54 @@ void cablage(){
 }
 
 
+// ================= sequencer test (TEST_SEQ) =====================
+// a monitor, without steps: every second, the console shows what the clock input of SEQ0 receives
+//      calls: passages in update_inputs (case SEQ_CK_) ; up / down: edges seen ; upd: calls of seqUpdate
+//      then the clock input (id, value, trigger mode, trigger level, source output) and the counter (run bit, step, count ; 255: before the first step)
+#ifdef TEST_SEQ
+
+extern int16_t  seq_ctl_input_id[MAX_SEQ][SEQ_INPUTS_NB];
+extern int16_t  ctl_input_val[TOTAL_INPUTS_ID_REAL];
+extern int16_t  ctl_input_srce[TOTAL_INPUTS_ID_REAL];
+extern uint8_t  ctl_input_trig[TOTAL_INPUTS_ID_REAL];
+extern int16_t  ctl_input_tlev[TOTAL_INPUTS_ID_REAL];
+extern uint8_t  seqStatus[MAX_SEQ];
+extern uint8_t  seqStep[MAX_SEQ];
+extern uint8_t  seqCount[MAX_SEQ];
+extern volatile uint32_t millisCounter;
+
+static volatile uint32_t tsCkCalls=0;          // written by the interrupt, read by the main loop
+static volatile uint32_t tsCkUp=0;
+static volatile uint32_t tsCkDown=0;
+static volatile uint32_t tsUpd=0;
+
+void __not_in_flash_func(testSeqCk)(uint8_t seq,bool up,bool down)         // interrupt: clock input of a sequencer (update_inputs, case SEQ_CK_)
+{
+    if(seq!=0){return;}
+    tsCkCalls++;
+    if(up){tsCkUp++;}
+    if(down){tsCkDown++;}
+}
+
+void __not_in_flash_func(testSeqUpd)(uint8_t seq)                          // interrupt: seqUpdate called
+{
+    if(seq==0){tsUpd++;}
+}
+
+void testSeqPrint()                                                         // main loop (seqPoll): one line every second
+{
+    static uint32_t last=0;
+    if((millisCounter-last)<1000){return;}
+    last=millisCounter;
+    const int16_t id=seq_ctl_input_id[0][SEQ_CK];
+    printf("SEQ0 ck calls:%lu up:%lu down:%lu upd:%lu | in id:%d val:%d trig:%u tlev:%d srce:%d | run:%u step:%u count:%u\n",
+           (unsigned long)tsCkCalls,(unsigned long)tsCkUp,(unsigned long)tsCkDown,(unsigned long)tsUpd,
+           id,ctl_input_val[id],ctl_input_trig[id],ctl_input_tlev[id],ctl_input_srce[id],
+           seqStatus[0]&SEQ_S_RUN_BIT,seqStep[0],seqCount[0]);
+}
+
+#endif  // TEST_SEQ
+
 
 
 /*
@@ -1108,4 +1171,4 @@ void testVoice()
                 coderGAA                = v->coderGenAmplAtt;
             }
 }
-*/
+*/

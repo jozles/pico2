@@ -144,7 +144,7 @@ void adsrInit()                     // (id ptrs dans inits_objects_inputs/output
         adsrScopeBufPtr[a]=0;
 
     }
-    setWsLeds(adsrLeds,ADSR_LEDS_POS,ADSR_LEDS_NB,adsrLedsMask);
+    setWsLeds(adsrLeds,ADSR_FIRST_LED,ADSR_WS_2SHOW,adsrLedsMask);
 }
 
 #define ONE_Q16     65536
@@ -364,7 +364,7 @@ void __not_in_flash_func(adsrHandler)()
 
                     default:break;
                 }
-                if(ledChge){setWsLeds(adsrLeds+a,ADSR_LEDS_POS+a,1,adsrLedsMask);}
+                if(ledChge && a<ADSR_WS_2SHOW){setWsLeds(adsrLeds+a,ADSR_FIRST_LED+a,1,adsrLedsMask);}     // only the ADSR that have a LED
                 adsrLastOut[a]=ov_;     // kept for the next trigger
                 ov_ >>= 1;      // single conversion from the internal ~0-65536 scale to the int16 scale used by update_inputs, done once for all four stages
                 

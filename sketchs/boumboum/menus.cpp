@@ -44,8 +44,8 @@ extern volatile uint8_t dumpLine;
 extern volatile bool tbut[MAX_TBUT];
 bool oldTbut[MAX_TBUT];
 
-uint8_t tbLeds[TB_LEDS_NB];
-bool tbLedsMask[TB_LEDS_NB];
+uint8_t tbLeds[TB_WS_2SHOW];
+bool tbLedsMask[TB_WS_2SHOW];
 
 
 
@@ -176,7 +176,8 @@ extern volatile int16_t menuSeqCoders[];
 extern uint16_t* seqVar[];
 extern uint8_t seqMode[];
 extern uint8_t seqStepsNb[];
-extern uint8_t seqCtl[MAX_SEQ];
+extern uint8_t seqStatus[MAX_SEQ];
+extern uint8_t seqChanCtl[MAX_SEQ][SEQ_CHANNEL_NB];
 extern uint8_t seqStepCtl[MAX_SEQ][SEQ_STEP_NB][SEQ_CHANNEL_NB];
 
 extern volatile int16_t menuChanCoders[];                   // channel menu of a sequencer (boumboum.cpp)
@@ -196,11 +197,12 @@ extern int16_t  genSynthLevel;
 //      coder SEQMODE: mode (Seq_modes, const.h)
 //      coder SEQSTEPSNB: number of steps
 //      switch SUB_MENU_SWITCH (the switch of the mode coder): opens the channel menu of the line
-//      switch SEQ_START_STOP_SW: start / stop of the sequencer (# running, _ stopped, after its number) ; switch SEQ_RESET_SW: reset of its counter (to come)
+//      switch SEQ_START_STOP_SW: start / stop of the sequencer (red triangle: running, _ stopped, after its number) ;
+//      switch SEQ_RESET_SW: back to the start of the course of the mode (seqRestart)
 // channel menu (one line per channel): coder 0 chooses the channel, its switch goes back to the sequencers menu ;
 //      coders CHANSTEP0..7: levels of the 8 steps of the current segment, their switches turn the gates of the steps on and off ;
-//      coder CHANSEG: current segment of the channel
-//      line: channel, segment, then for every step its level and its gate (red triangle: active)
+//      coder CHANSEG: current segment of the channel ; its switch turns the channel on and off
+//      line: channel, on (red triangle) or off ('_'), segment, then for every step its level and its gate (red triangle: active)
 // in both menus, GLCODER and GLCODERATT set the general level of the synth, as in every menu
 
 
@@ -363,7 +365,7 @@ enum SeqCoders {        // coders pour menu sequencers (line = sequencer)
 enum ChanCoders {       // coders pour menu canal d'un sequencer (line = channel)
      CHANMENU=0,
      CHANSTEP0=1,           // CHANSTEP0..CHANSTEP0+SEQ_SEG_STEPS-1: levels of the steps of the current segment ; their switches: gates
-     CHANSEG=15             // current segment of the channel (its switch is SUB_MENU_SWITCH: no effect in a sub-menu)
+     CHANSEG=15             // current segment of the channel ; its switch (SUB_MENU_SWITCH, which opens no sub-menu here): channel on / off
 };
 static_assert(CHANSTEP0+SEQ_SEG_STEPS-1 < GLCODERATT, "the step coders of the channel menu must not reach the general level coders");
 
@@ -584,12 +586,12 @@ void menus_init(){
     }
 
     // *** leds ***
-    for(uint8_t l=0;l<TB_LEDS_NB;l++){
+    for(uint8_t l=0;l<TB_WS_2SHOW;l++){
         tbLeds[l]=((oldTbut[l]?TB_LED_STRONG:TB_LED_WEAK)<<5)|WS_COL_GREEN;
         tbLedsMask[l]=true;
     }
 
-    setWsLeds(tbLeds,TB_LEDS_POS,TB_LEDS_NB,tbLedsMask);
+    setWsLeds(tbLeds,TB_FIRST_LED,TB_WS_2SHOW,tbLedsMask);
     muteLedUpdate();                                    // red until i2s_start(true) (main), then green
         
     mappingCoders[0]=0; // ligne 0
@@ -601,7 +603,7 @@ void menus_init(){
 void muteLedUpdate()
 {
     tbLeds[MUTE_TBUT]=(TB_LED_STRONG<<5)|(i2s_running?WS_COL_GREEN:WS_COL_RED);
-    setWsLeds(tbLeds+MUTE_TBUT,TB_LEDS_POS+MUTE_TBUT,1,tbLedsMask);
+    setWsLeds(tbLeds+MUTE_TBUT,TB_FIRST_LED+MUTE_TBUT,1,tbLedsMask);
 }
 
 // ****** display title ******
@@ -752,6 +754,8 @@ uint8_t coders_for_mapping(){
             ledblinkn(2);
             //if(!mode_scope){test_st7789_2();}       // animation balayage de lignes
             //debug_ticker();
+
+            seqPoll();                                                  // LEDs of the steps of the sequencers
 
             for(uint8_t coder=0;coder<MAPPING_CODER_NB;coder++){        // coder 0 line ; coder 1 output ; coder 2 Shifted or not
 
@@ -1075,11 +1079,11 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
                 {
                     // running: red triangle on the background of the line, then back to the colours of the line ; stopped: '_'
                     const char run[]={LNK_TXT_FG,LNK_PAL_CODE(LNK_PAL_RED),LNK_ICON_MIDDLE,LNK_ICON_CODE(RUN_PICTO),LNK_TXT_KCOL,0};
-                    snprintf(buf+1,LINE_LEN-1,"%s %3u %3u %c%c %2u ",seqCtl[line]?run:"_",
+                    snprintf(buf+1,LINE_LEN-1,"%s %3u %3u %c%c %2u ",((seqStatus[line]&SEQ_S_RUN_BIT)==SEQ_S_RUNNING)?run:"_",
                              seqCoderGLev[line],seqCoderGLevAtt[line],LNK_ICON_MIDDLE,pictos[seqMode[line]],seqStepsNb[line]);  // running, level, attenuator, pictogram of the mode, number of steps
                 }
 #else
-                buf[1]=seqCtl[line]?'#':'_';                                    // running or stopped
+                buf[1]=((seqStatus[line]&SEQ_S_RUN_BIT)==SEQ_S_RUNNING)?'#':'_';                                    // running or stopped
                 snprintf(buf+2,LINE_LEN-2,"%3u %3u m%u %2u ",seqCoderGLev[line],seqCoderGLevAtt[line],seqMode[line],seqStepsNb[line]);         // no pictograms on the ST7789
 #endif
                 break;
@@ -1090,7 +1094,8 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
                 }
                 {
                     const uint16_t seg=curSeqSegment[curSeq][line];
-                    int n=snprintf(chanBuf,sizeof(chanBuf),"%u %u ",line,seg);
+                    const char on[]={LNK_TXT_FG,LNK_PAL_CODE(LNK_PAL_RED),LNK_ICON_MIDDLE,LNK_ICON_CODE(RUN_PICTO),LNK_TXT_KCOL,0};
+                    int n=snprintf(chanBuf,sizeof(chanBuf),"%u%s %u ",line,seqChanCtl[curSeq][line]?on:"_",seg);     // channel, on (red triangle) or off, segment
                     for(uint8_t k=0;k<SEQ_SEG_STEPS;k++){
                         const uint8_t step=seg*SEQ_SEG_STEPS+k;
                         n+=snprintf(chanBuf+n,sizeof(chanBuf)-n,"%3u",seqCoderStepLev[curSeq][step][line]);
@@ -1120,9 +1125,9 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
 bool tbChge(uint8_t t,const char* title,uint8_t line,uint8_t object_type){             // detects a button change, then toggles its LED (displaying the title is no longer needed and should be removed)
     if(__builtin_expect(tbut[t] != oldTbut[t],false)){
         oldTbut[t]=!oldTbut[t];
-        if(t!=MUTE_TBUT){                               // the mute LED follows the sound state: muteLedUpdate, called once the sound is switched
+        if(t!=MUTE_TBUT && t<TB_WS_2SHOW){              // the mute LED follows the sound state (muteLedUpdate) ; only the touch buttons that have a LED
             tbLeds[t]=((oldTbut[t]?TB_LED_STRONG:TB_LED_WEAK)<<5)|WS_COL_GREEN;
-            setWsLeds(tbLeds+t,TB_LEDS_POS+t,1,tbLedsMask);
+            setWsLeds(tbLeds+t,TB_FIRST_LED+t,1,tbLedsMask);
         }
         title_dsp(title,line,object_type);
         return true;
@@ -1196,11 +1201,12 @@ static void menuSwitch(uint8_t type,uint8_t line,int s)
 {
     switch(type){
         case SEQ______:                                     // line = sequencer
-            if(s==SEQ_START_STOP_SW){seqCtl[line]=!seqCtl[line];}      // start / stop flag, for the counter (to come)
-            else if(s==SEQ_RESET_SW){}                                  // reset of the counter: to come with the counter
+            if(s==SEQ_START_STOP_SW){seqStartStop(line);}              // start / stop: toggles the run bit (interrupts masked by seqStartStop)
+            else if(s==SEQ_RESET_SW){seqRestart(line);}                 // back to the start of the course of the mode
             break;
         case SEQCHAN__:                                     // line = channel: the switches of the step coders toggle the gates of the current segment
-            if(s>=CHANSTEP0 && s<CHANSTEP0+SEQ_SEG_STEPS){
+            if(s==CHANSEG){seqChanOnOff(curSeq,line);}          // switch of the segment coder: channel on / off
+            else if(s>=CHANSTEP0 && s<CHANSTEP0+SEQ_SEG_STEPS){
                 uint8_t* g=&seqStepCtl[curSeq][curSeqSegment[curSeq][line]*SEQ_SEG_STEPS+(s-CHANSTEP0)][line];
                 *g=!*g;
             }
@@ -1281,6 +1287,13 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
 
             if(tbChge(MUTE_TBUT,title,line,object_type)){i2s_start(!i2s_running);muteLedUpdate();title_dsp(title,line,object_type);}
             tbChge(SEQ_TBUT,title,line,object_type);   
+
+            const uint8_t seqRun=seqPoll();                     // LEDs of the steps ; sequencers started or stopped by the interrupt (start/stop input, end of a one-way course)
+            if(seqRun && object_type==SEQ______){               // their line again, for the triangle
+                for(uint8_t s=0;s<MAX_SEQ;s++){
+                    if(seqRun & (1<<s)){menuLineDsp(text,s,line_len,s==line,object_type,0,s,mode_scope,NO_VAR_CHANGE);}
+                }
+            }
             
             for(uint8_t coder=0;coder<CODER_NB;coder++){    // every coder: those whose var is nullptr are skipped ; coder 0 is the scroll
 
@@ -1345,4 +1358,4 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
                 }
             }          
     }
-}
+}
