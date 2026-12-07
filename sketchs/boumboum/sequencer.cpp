@@ -40,7 +40,7 @@ uint8_t     seqCount[MAX_SEQ];                                   // clocks count
 int16_t     seqOutVal[MAX_SEQ][SEQ_OUTPUTS_NB];                  // last value sent on every output: an output is sent only when it changes
 volatile bool seqLedsDirty[MAX_SEQ];                            // the step played or the window changed: seqPoll (main loop) draws the LEDs again
 uint8_t     seqRunShown[MAX_SEQ];                                // run bit at the last seqPoll: a change is reported to the menu (triangle of the line)
-uint16_t    seqRndLeft[MAX_SEQ];                                 // RND modes: steps of the window not played yet in the current draw (bit p for step p)
+uint32_t    seqRndLeft[MAX_SEQ];                                 // RND modes: steps of the window not played yet in the current draw (bit p for step p)
 static uint32_t seqRndState=1;                                   // state of the xorshift generator of the RND modes (never 0)
 
 int16_t     seq_ctl_input_id[MAX_SEQ][SEQ_INPUTS_NB];
@@ -127,7 +127,7 @@ void seqInit()
 //      value of a channel: level of the step x general gain (gain 255 = 1), set only on an active step (gate on, channel on): it holds between active steps
 //      gate of a channel: 0x7fff from the active clock edge of an active step to the opposite edge of the clock ; 0 when stopped
 //      reset: 0x7fff during the whole first step of a course (even stopped on it), 0 on the other steps and before the first step
-//      counter: step played x 2048 (15 - log2(SEQ_STEP_NB) bits of shift), 0 before the first step
+//      counter: step played << (15 - SEQ_STEP_SHIFT): SEQ_STEP_NB steps over the whole positive range, 0 before the first step
 //      status: 0x7fff while the sequencer runs, 0 when it is stopped
 
 static inline void seqOut(uint8_t seq,uint8_t out,int16_t v)              // sends an output if it changed
@@ -224,14 +224,15 @@ static uint8_t seqRndPick(uint8_t seq)
     const uint8_t first=seqFirstStep[seq];
     const uint8_t last=seqLastStep[seq];
     if(first>=last){return first;}                                          // a window of one step: it stays on it
-    const uint16_t window=(uint16_t)(((1u<<(last+1))-1) & ~((1u<<first)-1));   // bits first..last
-    uint16_t left=seqRndLeft[seq] & window;                                 // the window may have changed since the last draw
-    uint16_t cand=left;
+    const uint32_t window=(0xFFFFFFFFu>>(31u-last)) & (0xFFFFFFFFu<<first);  // bits first..last ; last < SEQ_STEP_NB <= 32: no shift by 32
+    uint32_t left=seqRndLeft[seq] & window;                                 // the window may have changed since the last draw
+    uint32_t cand=left;
     if(left==0){                                                            // new draw: every step of the window
         left=window;
-        cand=(uint16_t)(left & ~(1u<<seqStep[seq]));                        // but not the step just played for the first one
+        cand=left & ~(1u<<seqStep[seq]);                                    // but not the step just played for the first one
+        if(cand==0){cand=left;}                                             // never empty: no division by 0 below
     }
-    uint8_t k=(uint8_t)(seqRnd()%(uint32_t)__builtin_popcount(cand));     // rank of the step drawn among the candidates
+    uint32_t k=seqRnd()%(uint32_t)__builtin_popcount(cand);                // rank of the step drawn among the candidates
     uint8_t p=first;
     for(;p<=last;p++){
         if(cand & (1u<<p)){
@@ -239,7 +240,7 @@ static uint8_t seqRndPick(uint8_t seq)
             k--;
         }
     }
-    seqRndLeft[seq]=(uint16_t)(left & ~(1u<<p));
+    seqRndLeft[seq]=left & ~(1u<<p);
     return p;
 }
 

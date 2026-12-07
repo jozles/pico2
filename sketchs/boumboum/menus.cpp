@@ -106,12 +106,6 @@ uint16_t tempVceCoderFiRes[MAX_VOICES];
 uint16_t tempVceCoderFiResAtt[MAX_VOICES];
 extern volatile int16_t menuVcesCodersFi[];
 
-extern uint16_t* vcesVarNs[];
-uint16_t tempVceCoderNsW[MAX_VOICES];
-uint16_t tempVceCoderNsWAtt[MAX_VOICES];
-uint16_t tempVceCoderNsP[MAX_VOICES];
-uint16_t tempVceCoderNsPAtt[MAX_VOICES];
-extern volatile int16_t menuVcesCodersNs[];
 
 extern uint16_t adsrCoderAtt[MAX_ADSR];                      // attack duration coder
 extern uint16_t adsrCoderDec[MAX_ADSR];
@@ -247,8 +241,13 @@ uint16_t maxMappingCoders[CODER_NB]={TOTAL_INPUTS_ID_REAL,MAX_OUTPUTS_REAL,3,2,4
 //          otherwise disconnects it from its current output, if any, then connects it to the output described
 //      a type without the input (line MM_IN_LINE) or the output (line MM_OUT_LINE) needed is skipped
 //      a change of the input loads in line MM_OUT_LINE the output connected to it (empty fields if none)
-//      yellow triangle at the end of line MM_IN_LINE: the input is connected ;
-//      at the end of line MM_OUT_LINE: the output is connected to at least one input other than the input of line MM_IN_LINE
+//      every line in a frame the width of the screen: green without connection, light blue with one
+//          (line MM_IN_LINE: the input is connected ; line MM_OUT_LINE: the output feeds at least one input)
+//      between the 2 frames, 3 triangles pointing up, one above every field of line MM_OUT_LINE: each one is shown when its field
+//          is the same as that of the output feeding the input of line MM_IN_LINE (type, object, output: independent conditions) ;
+//          yellow, light blue when the 3 are shown (the output of line MM_OUT_LINE feeds the input of line MM_IN_LINE)
+//      under the frames, the inputs connected to the output of line MM_OUT_LINE, one per line (font 0) ; the input of
+//          line MM_IN_LINE first, in yellow ; when there are more than MM_LIST_LINES, the last line is "..."
 
 extern volatile int16_t menuMappingCoders[];            // boumboum.cpp
 extern uint16_t menuMaxMappingCoders[];
@@ -286,7 +285,11 @@ static uint16_t mmPrevObj[MM_LINES];            // type before the last move of 
 static uint8_t  mmObjNb[OBJECT_TYPES_NB];               // number of objects of every type
 static uint8_t  mmIoNb[MM_LINES][OBJECT_TYPES_NB];      // number of inputs ([MM_IN_LINE]) and of outputs ([MM_OUT_LINE]) of every type
 
-static_assert(MM_PICTO_W == LNK_FONT32_W, "the triangle of the mapping menu takes one character cell of font 2");
+static_assert(MM_LIST_LINES >= 2, "the list of the mapping menu needs at least 2 lines");
+static uint16_t mmConnSerial=0;                 // +1 at every connection or disconnection made by the menu
+static bool     mmLinksValid=false;             // the triangle and the list on the screen are up to date (false: draw them again)
+static int16_t  mmLinksIn,mmLinksOut;           // input and output they were drawn for
+static uint16_t mmLinksSerial;
 static_assert(OBJECT_TYPES_NB < MM_EMPTY && MAX_TBUT < MM_EMPTY, "MM_EMPTY must not be a type or an object number");
 
 static void mappingMenuInit()
@@ -418,42 +421,40 @@ static void mmCoderSetup(uint8_t line)
     coderSetup(menuMappingCoders,codersSw,codersTB,menuMaxMappingCoders,MM_LINES);
 }
 
+// type, object and number of output out ; false if out is not a control output
+static bool mmFindOutput(int16_t out,uint16_t* t,uint16_t* o,uint16_t* io)
+{
+    for(uint8_t tt=0;tt<OBJECT_TYPES_NB;tt++){
+        for(uint8_t oo=0;oo<mmObjNb[tt];oo++){
+            for(uint8_t ii=0;ii<mmIoNb[MM_OUT_LINE][tt];ii++){
+                if(mmOutputId(tt,oo,ii)==out){*t=tt;*o=oo;*io=ii;return true;}
+            }
+        }
+    }
+    return false;
+}
+
 // line MM_OUT_LINE: the output connected to the input of line MM_IN_LINE (empty fields if none)
 static void mmLoadOutput()
 {
     mappingObj[MM_OUT_LINE]=MM_EMPTY;mappingObjNum[MM_OUT_LINE]=MM_EMPTY;mappingIoNum[MM_OUT_LINE]=MM_EMPTY;
     const int16_t in=mmLineId(MM_IN_LINE);
     if(in!=NO_LINK && ctl_input_srce[in]>0){            // srce: 0 (start-up) or NO_LINK (disconnected): no output
-        const int16_t out=ctl_input_srce[in];
-        bool found=false;
-        for(uint8_t t=0;t<OBJECT_TYPES_NB && !found;t++){
-            for(uint8_t o=0;o<mmObjNb[t] && !found;o++){
-                for(uint8_t io=0;io<mmIoNb[MM_OUT_LINE][t] && !found;io++){
-                    if(mmOutputId(t,o,io)==out){
-                        mappingObj[MM_OUT_LINE]=t;mappingObjNum[MM_OUT_LINE]=o;mappingIoNum[MM_OUT_LINE]=io;
-                        found=true;
-                    }
-                }
-            }
+        uint16_t t,o,io;
+        if(mmFindOutput(ctl_input_srce[in],&t,&o,&io)){
+            mappingObj[MM_OUT_LINE]=t;mappingObjNum[MM_OUT_LINE]=o;mappingIoNum[MM_OUT_LINE]=io;
         }
     }
     mmPrevObj[MM_OUT_LINE]=mappingObj[MM_OUT_LINE];
 }
 
-// triangle of the line: line MM_IN_LINE, the input is connected ; line MM_OUT_LINE, the output is connected to at least one input
-// other than the input of line MM_IN_LINE
-static bool mmTriangle(uint8_t line)
+// line MM_IN_LINE: the input is connected ; line MM_OUT_LINE: the output feeds at least one input (colour of the frame)
+static bool mmLinked(uint8_t line)
 {
-    const int16_t in=mmLineId(MM_IN_LINE);
-    if(line==MM_IN_LINE){return in!=NO_LINK && ctl_input_srce[in]>0;}
-    const int16_t out=mmLineId(MM_OUT_LINE);
-    if(out==NO_LINK){return false;}
-    int16_t id=ctl_output_id_chain[out];
-    for(uint16_t n=0;id!=NO_LINK && n<TOTAL_INPUTS_ID_REAL;n++){     // n: guard against a looped chain
-        if(id!=in){return true;}
-        id=ctl_input_id_chain[id];
-    }
-    return false;
+    const int16_t id=mmLineId(line);
+    if(id==NO_LINK){return false;}
+    if(line==MM_IN_LINE){return ctl_input_srce[id]>0;}         // srce: 0 (start-up) or NO_LINK (disconnected): no output
+    return ctl_output_id_chain[id]!=NO_LINK;
 }
 
 // name of input or output io of type t (line MM_IN_LINE: input ; MM_OUT_LINE: output), MM_IO_CHARS characters ; s: MM_IO_CHARS+1 bytes
@@ -490,38 +491,105 @@ static void mmIoName(uint8_t line,uint16_t t,uint16_t io,char* s)
     snprintf(s,MM_IO_CHARS+1,"%-*.*s%c",OBJ_IO_NAME_LEN-1,OBJ_IO_NAME_LEN-1,n,ch);
 }
 
-// displays a line of the mapping menu: the 3 fields in columns, then the yellow triangle ; the 2 lines are centred on the width
-// and around MM_Y_CENTER (output on top, input below)
-static void mmLineDsp(uint8_t line,bool rev)
+// the 3 fields in columns (type, number of the object, input or output), MM_TEXT_CHARS characters ; an empty field is blank ; s: MM_TEXT_CHARS+1 bytes
+static void mmFieldsStr(uint8_t line,uint16_t t,uint16_t o,uint16_t io,char* s)
 {
-    uint16_t fgc=COL_GREEN;
-    uint16_t bgc=COL_BLACK;
-    if(rev){fgc=COL_BLACK;bgc=COL_GREEN;}
-
     char typ[MM_TYPE_CHARS+1];
     char num[MM_NUM_CHARS+1];
     char ion[MM_IO_CHARS+1];
-    const uint16_t t=mappingObj[line];
     const bool empty=(t>=OBJECT_TYPES_NB);
     if(empty){snprintf(typ,sizeof(typ),"%*s",MM_TYPE_CHARS,"");}
     else{snprintf(typ,sizeof(typ),"%-*.*s",MM_TYPE_CHARS,MM_TYPE_CHARS,objects_names[t]);}
-    if(empty || mappingObjNum[line]==MM_EMPTY){snprintf(num,sizeof(num),"%*s",MM_NUM_CHARS,"");}
-    else{snprintf(num,sizeof(num),"%-*u",MM_NUM_CHARS,(unsigned)mappingObjNum[line]);}
-    if(empty || mappingIoNum[line]==MM_EMPTY){snprintf(ion,sizeof(ion),"%*s",MM_IO_CHARS,"");}
-    else{mmIoName(line,t,mappingIoNum[line],ion);}
+    if(empty || o==MM_EMPTY){snprintf(num,sizeof(num),"%*s",MM_NUM_CHARS,"");}
+    else{snprintf(num,sizeof(num),"%-*u",MM_NUM_CHARS,(unsigned)o);}
+    if(empty || io==MM_EMPTY){snprintf(ion,sizeof(ion),"%*s",MM_IO_CHARS,"");}
+    else{mmIoName(line,t,io,ion);}
+    snprintf(s,MM_TEXT_CHARS+1,"%s %s %s",typ,num,ion);
+}
 
-    const uint8_t pict=(line==MM_IN_LINE)?MM_LEFT_PICTO:MM_RIGHT_PICTO;     // input: triangle pointing left ; output: pointing right
+// frame of a line: 1 pixel, the width of the screen, from MM_FRAME_Y(line), MM_FRAME_H high (4 rectangles of 1 pixel)
+static void mmFrameDsp(uint8_t line,uint16_t col)
+{
 #ifndef ST7789
-    const char tri[]={LNK_TXT_FG,LNK_PAL_CODE(LNK_PAL_YELLOW),LNK_TXT_BG,LNK_PAL_CODE(LNK_PAL_BLACK),LNK_ICON_MIDDLE,LNK_ICON_CODE(pict),LNK_TXT_KCOL,0};   // yellow on black, even on the reversed line, then back to the colours of the line
-#else
-    const char tri[]={(char)((pict==MM_LEFT_PICTO)?'<':'>'),0};      // no pictograms on the ST7789
+    const uint16_t y=MM_FRAME_Y(line);
+    lnk_clear(0,y,TFT_W,1,col);                         // top
+    lnk_clear(0,y+MM_FRAME_H-1,TFT_W,1,col);            // bottom
+    lnk_clear(0,y,1,MM_FRAME_H,col);                    // left
+    lnk_clear(TFT_W-1,y,1,MM_FRAME_H,col);              // right
 #endif
-    char b[MM_LINE_CHARS+sizeof(tri)+2];
-    snprintf(b,sizeof(b),"%s %s %s %s ",typ,num,ion,mmTriangle(line)?tri:" ");    // the triangle and a space take the same width (one cell): the whole line is always written
+}
 
-    const uint16_t x=(TFT_W-MM_LINE_CELLS*LNK_FONT32_W)/2;
-    const uint16_t y=MM_Y_CENTER-(MM_LINES*LNK_FONT32_H+(MM_LINES-1)*MM_LINE_GAP)/2+line*(LNK_FONT32_H+MM_LINE_GAP);
-    display(x,y,b,fgc,bgc,MM_FONT);
+// displays a line of the mapping menu: its frame (green: no connection ; light blue: connected), then the 3 fields centred in it
+static void mmLineDsp(uint8_t line,bool rev)
+{
+    mmFrameDsp(line,mmLinked(line)?MM_COL_LINKED:MM_COL_FREE);
+    char b[MM_TEXT_CHARS+1];
+    mmFieldsStr(line,mappingObj[line],mappingObjNum[line],mappingIoNum[line],b);
+    const uint16_t fgc=rev?COL_BLACK:MM_COL_TEXT;
+    const uint16_t bgc=rev?MM_COL_TEXT:COL_BLACK;
+    display((TFT_W-MM_TEXT_CHARS*LNK_FONT32_W)/2,MM_FRAME_Y(line)+2,b,fgc,bgc,MM_FONT);
+}
+
+// the triangle between the frames and the list of the inputs connected to the output of line MM_OUT_LINE ;
+// drawn again only when the input, the output or the connections have changed (or after a full display: mmLinksValid false)
+static void mmLinksDsp()
+{
+    const int16_t in=mmLineId(MM_IN_LINE);
+    const int16_t out=mmLineId(MM_OUT_LINE);
+    if(mmLinksValid && in==mmLinksIn && out==mmLinksOut && mmConnSerial==mmLinksSerial){return;}
+    mmLinksValid=true;mmLinksIn=in;mmLinksOut=out;mmLinksSerial=mmConnSerial;
+
+#ifndef ST7789
+    // 3 triangles between the frames, one above every field of line MM_OUT_LINE, each one shown when its field is the same as that
+    // of the output feeding the input of line MM_IN_LINE (independent conditions) ; yellow, light blue when the 3 are shown
+    bool same[3]={false,false,false};                   // type, object, output
+    uint16_t st,so,sio;
+    if(in!=NO_LINK && ctl_input_srce[in]>0 && mmFindOutput(ctl_input_srce[in],&st,&so,&sio)){
+        same[0]=(mappingObj[MM_OUT_LINE]==st);
+        same[1]=(mappingObj[MM_OUT_LINE]<OBJECT_TYPES_NB && mappingObjNum[MM_OUT_LINE]==so);    // an empty line has no triangle
+        same[2]=(mappingObj[MM_OUT_LINE]<OBJECT_TYPES_NB && mappingIoNum[MM_OUT_LINE]==sio);
+    }
+    const uint16_t tcol=(same[0] && same[1] && same[2])?MM_COL_LINKED:COL_YELLOW;
+    const uint8_t first[3]={0,MM_TYPE_CHARS+1,MM_TYPE_CHARS+1+MM_NUM_CHARS+1};                  // first character of every field
+    const uint8_t width[3]={MM_TYPE_CHARS,MM_NUM_CHARS,MM_IO_CHARS};
+    const uint16_t x0=(TFT_W-MM_TEXT_CHARS*LNK_FONT32_W)/2;
+    const uint16_t ty=MM_FRAME_Y(MM_IN_LINE)+MM_FRAME_H+1;
+    lnk_color(tcol,COL_BLACK);
+    for(uint8_t f=0;f<3;f++){
+        const uint16_t tx=x0+first[f]*LNK_FONT32_W+width[f]*LNK_FONT32_W/2-MM_UP_PICTO_W/2;   // centred above the field
+        if(same[f]){lnk_icon_at(MM_UP_PICTO,tx,ty);}
+        else{lnk_clear(tx,ty,MM_UP_PICTO_W,MM_UP_PICTO_H,COL_BLACK);}
+    }
+#endif
+
+    // list: every input connected to the output ; the input of line MM_IN_LINE first (in yellow, never hidden by "..."),
+    // then the others in the order of the types (objects.def)
+    tft_fill_rect_blank(MM_LIST_Y,0,TFT_H-MM_LIST_Y,TFT_W);
+    if(out==NO_LINK){return;}
+    uint16_t total=0;                                   // inputs connected to the output
+    for(int16_t id=1;id<TOTAL_INPUTS_ID_REAL;id++){if(ctl_input_srce[id]==out){total++;}}
+    const uint8_t shown=(total>MM_LIST_LINES)?MM_LIST_LINES-1:total;      // too many: the last line is "..."
+    uint8_t n=0;                                        // lines written
+    char b[MM_TEXT_CHARS+1];
+    const bool self=(in!=NO_LINK && ctl_input_srce[in]==out);
+    if(self && shown>0){
+        mmFieldsStr(MM_IN_LINE,mappingObj[MM_IN_LINE],mappingObjNum[MM_IN_LINE],mappingIoNum[MM_IN_LINE],b);
+        display(0,MM_LIST_Y,b,MM_COL_SELF,COL_BLACK,LNK_FONT_SMALL);
+        n++;
+    }
+    for(uint8_t t=0;t<OBJECT_TYPES_NB && n<shown;t++){
+        for(uint8_t o=0;o<mmObjNb[t] && n<shown;o++){
+            for(uint8_t io=0;io<mmIoNb[MM_IN_LINE][t] && n<shown;io++){
+                const int16_t id=mmInputId(t,o,io);
+                if(ctl_input_srce[id]!=out || id==in){continue;}            // the input of line MM_IN_LINE is already first
+                mmFieldsStr(MM_IN_LINE,t,o,io,b);
+                display(0,MM_LIST_Y+n*MM_LIST_LINE_H,b,MM_COL_OTHER,COL_BLACK,LNK_FONT_SMALL);
+                fillVoices();
+                n++;
+            }
+        }
+    }
+    if(total>shown){display(0,MM_LIST_Y+n*MM_LIST_LINE_H,"...",MM_COL_OTHER,COL_BLACK,LNK_FONT_SMALL);}
 }
 
 // switch of the type coder, the 6 fields filled: if the input is connected to the output described, disconnects it ;
@@ -540,6 +608,7 @@ static void mmConnect()
         if(srce>0){disconnect_input(in,srce);}
         connect_input(in,out);
     }
+    mmConnSerial++;
 }
 
 // i2s
@@ -598,24 +667,6 @@ enum FiltersCoders {
     FILTCODERRESATT
 };
 
-enum WavesAmps {
-     OSCSINAMP,
-     OSCTRIAMP,
-     OSCSAWAMP,
-     OSCSQRAMP,
-     OSCWHAMP,
-     OSCPNKAMP
-};
-
-enum WavesAtt {
-     OSCSINAMPATT,
-     OSCTRIAMPATT,
-     OSCSAWAMPATT,
-     OSCSQRAMPATT,
-     OSCWHAMPATT,
-     OSCPNKAMPATT  
-};
-
 enum AdsrCoders {        // coders pour menu adsr
      ADSRMENU,
      ADSRATT,
@@ -623,14 +674,6 @@ enum AdsrCoders {        // coders pour menu adsr
      ADSRSUS,
      ADSRREL,
      ADSRLEV
-};
-
-enum NoisesCoders {
-     NOISEMENU,
-     NOISEWHCODERAMP,
-     NOISEWHCODERAMPATT,
-     NOISEPKCODERAMP,
-     NOISEPKCODERAMPATT
 };
 
 enum EchoCoders {        // coders pour menu echo
@@ -667,6 +710,7 @@ enum ChanCoders {       // coders pour menu canal d'un sequencer (line = channel
      CHANSEG=15             // current segment of the channel ; its switch (SUB_MENU_SWITCH, which opens no sub-menu here): channel on / off
 };
 static_assert(CHANSTEP0+SEQ_SEG_STEPS-1 < GLCODERATT, "the step coders of the channel menu must not reach the general level coders");
+static_assert(2*LFM_INPUTS_NB < GLCODERATT, "the coders of the lf mux menu must not reach the general level coders");
 
 // ****** inits ******
 
@@ -695,6 +739,16 @@ static void vceTempLoad(uint8_t v)
     tempVceCoderFiResAtt[v]=voices[v].coderFilterResAtt;
 }
 
+// the coders of lf mux l copied in tempLfmCoders, that lfmVar points at (2*in: level of input in ; 2*in+1: its attenuator) ; done for every
+// lf mux at init, and for the lf mux of the line at every change of line (menuLineChange): a lf mux set after menus_init is shown with its own values
+static void lfmTempLoad(uint8_t l)
+{
+    for(uint8_t in=0;in<LFM_INPUTS_NB;in++){
+        tempLfmCoders[in*2][l]=lfmCoder[in][l];
+        tempLfmCoders[in*2+1][l]=lfmCoderAtt[in][l];
+    }
+}
+
 // xxxVar est la liste des pointeurs sur les variables d'une ligne de menu (pointeurs du tableau des valeurs de codeur pour une donnée) 
 // *xxxVar[1] 1ère variable ; *xxxVar[2] seconde etc
 // à l'init xxxVar doit être chargée avec l'adresse des tables qui contiennent les variables de chaque ligne
@@ -707,7 +761,7 @@ static void vceTempLoad(uint8_t v)
 // la valorisation des variables de la table "originelle" se fait dans menuLineDsp pour tous les coders
 // 
 // la table mémoire des coders correspond à une ligne de variable ; il y en a une par genre : menu{nom}Coders[coder]
-// la ligne 0 de tous les menus est préchargée dans l'init ; c'est ensuite géré dans coders_for_menu
+// elle est chargée par coders_for_menu à l'entrée du menu et à chaque changement de ligne (menuCodersReload)
 //
 void menus_init(){ 
     printf("====== menu_init ======");
@@ -733,39 +787,23 @@ void menus_init(){
         seqVar[c]=nullptr;
     }
     
-    // pour chaque menu : 
-    //          setup des xxxVar  
-    //          pré-chargement dans menuxxx des valeurs de la ligne 0
+    // pour chaque menu : setup des xxxVar
+    // (les coders ne sont pas préchargés ici : coders_for_menu les charge avec les valeurs de la ligne à l'entrée de chaque menu, menuCodersReload)
 
     // ***   lfos  ***
     lfosVar[OSCCODERFREQ-1]=lfosCodersFreq;     // lfosVar[0]
     lfosVar[OSCCODERCRA-1]=lfosCoderCycleR;     // lfosVar[1]
     lfosVar[OSCCODERFREQATT-1]=lfosCodersFreqAtt;     // lfosVar[2] (atténuateur de la valeur de l'input)  
     lfosVar[OSCCODERCRAATT-1]=lfosCoderCycleRAtt;     // lfosVar[3] (atténuateur de la valeur de l'input)    
-    menuLfosCoders[OSCMENU]=0;                  // line 0 du menu
-    menuLfosCoders[1]=lfosCodersFreq[0];
-    menuLfosCoders[2]=lfosCoderCycleR[0];
-    menuLfosCoders[3]=lfosCodersFreqAtt[0];     // (atténuateur de la valeur de l'input)
-    menuLfosCoders[4]=lfosCoderCycleRAtt[0];    // (atténuateur de la valeur de l'input)
     // ***  voices Fr ***
     vcesVarF[OSCCODERFREQ-1]=tempVceCoderFreq;   // vcesVarF[0]
     vcesVarF[OSCCODERCRA-1]=tempVceCoderCycleR;  // vcesVarF[1]
     vcesVarF[OSCCODERCRAATT-1]=tempVceCoderCycleRAtt;
     vcesVarF[OSCCODERFREQATT-1]=tempVceCoderFreqAtt;
-    menuVcesCodersF[OSCMENU]=0;                  // line 0 du menu
-    menuVcesCodersF[OSCCODERFREQ]=voices[0].coderFreq;
-    menuVcesCodersF[OSCCODERCRA]=voices[0].coderCycleR;
-    menuVcesCodersF[OSCCODERFREQATT]=voices[0].coderFreqAtt;    // (atténuateur de la valeur de l'input)
-    menuVcesCodersF[OSCCODERCRAATT]=voices[0].coderCycleRAtt;   // (atténuateur de la valeur de l'input)
         // ***  voices Amp ***  (coders by pair: level, then attenuator of every wave)
     for(uint8_t w=0;w<VCES_OUTPUTS_NB;w++){
         vcesVarM[2*w]=tempVcesCoderAmp[w];                          // coder 2*w+1: level of wave w
         vcesVarM[2*w+1]=tempVcesCoderAtt[w];                        // coder 2*w+2: attenuator of its input
-    }
-    menuVcesCodersM[OSCMENU]=0;                  // line 0 du menu
-    for(uint8_t w=0;w<VCES_OUTPUTS_NB;w++){
-        menuVcesCodersM[2*w+1]=voices[0].coderWaveAmpl[w];
-        menuVcesCodersM[2*w+2]=voices[0].coderWaveAmplAtt[w];
     }
         // *** voices effects ***
     vcesVarE[EFFECHO-1]=tempVceCoderEcho;  
@@ -774,37 +812,18 @@ void menus_init(){
     vcesVarE[EFFREVBATT-1]=tempVceCoderRevbAtt;    
     vcesVarE[EFFGENAMP-1]=tempVceCoderGenAmp;
     vcesVarE[EFFGENAMPATT-1]=tempVceCoderGenAmpAtt;
-    menuVcesCodersE[EFFMENU]=0;                  // line 0 du men
-    menuVcesCodersE[EFFECHO]=voices[0].coderEcho;
-    menuVcesCodersE[EFFECHOATT]=voices[0].coderEchoAtt;
-    menuVcesCodersE[EFFREVB]=voices[0].coderReverb;
-    menuVcesCodersE[EFFREVBATT]=voices[0].coderReverbAtt;
-    menuVcesCodersE[EFFGENAMP]=voices[0].coderGenAmpl;
-    menuVcesCodersE[EFFGENAMPATT]=voices[0].coderGenAmplAtt;
         // *** voices Filters ***
     vcesVarFi[FILTCODERFREQ-1]=tempVceCoderFiFreq;
     vcesVarFi[FILTCODERFREQATT-1]=tempVceCoderFiFreqAtt;
     vcesVarFi[FILTCODERLEVELATT-1]=tempVceCoderFiLevAtt;
     vcesVarFi[FILTCODERRES-1]=tempVceCoderFiRes;
     vcesVarFi[FILTCODERRESATT-1]=tempVceCoderFiResAtt;            
-    menuVcesCodersFi[FILTMENU]=0;                  // line 0 du menu 
-    menuVcesCodersFi[FILTCODERFREQ]=voices[0].coderFilterFreq;
-    menuVcesCodersFi[FILTCODERFREQATT]=voices[0].coderFilterFreqAtt;    // (atténuateur de la valeur de l'input)      
-    menuVcesCodersFi[FILTCODERLEVELATT]=voices[0].coderFilterLevAtt;
-    menuVcesCodersFi[FILTCODERRES]=voices[0].coderFilterRes;
-    menuVcesCodersFi[FILTCODERRESATT]=voices[0].coderFilterResAtt;    
         // ***  Adsr  ****
     adsrVar[ADSRATT-1]=adsrCoderAtt;            // adsrVar[0]
     adsrVar[ADSRDEC-1]=adsrCoderDec;            // adsrVar[1]
     adsrVar[ADSRSUS-1]=adsrCoderSus;            // adsrVar[2]
     adsrVar[ADSRREL-1]=adsrCoderRel;            // adsrVar[3]
     adsrVar[ADSRLEV-1]=adsrCoderLev;            // adsrVar[4]
-    menuAdsrCoders[ADSRMENU]=0;                 // line 0 du menu
-    menuAdsrCoders[ADSRATT]=adsrCoderAtt[0];
-    menuAdsrCoders[ADSRDEC]=adsrCoderDec[0];
-    menuAdsrCoders[ADSRSUS]=adsrCoderSus[0];
-    menuAdsrCoders[ADSRREL]=adsrCoderRel[0];
-    menuAdsrCoders[ADSRLEV]=adsrCoderLev[0];
             // ***  Echo  ****
     echoVar[ECHODUR-1]=echoCoderDur;
     echoVar[ECHODURATT-1]=echoCoderDurAtt;
@@ -812,13 +831,6 @@ void menus_init(){
     echoVar[ECHOINJATT-1]=echoCoderInjAtt;
     echoVar[ECHORET-1]=echoCoderRet;
     echoVar[ECHORETATT-1]=echoCoderRetAtt;
-    menuEchoCoders[ECHOMENU]=0;                 // line 0 du menu
-    menuEchoCoders[ECHODUR]=echoCoderDur[0];
-    menuEchoCoders[ECHODURATT]=echoCoderDurAtt[0];    
-    menuEchoCoders[ECHOINJ]=echoCoderInj[0];
-    menuEchoCoders[ECHOINJATT]=echoCoderInjAtt[0];    
-    menuEchoCoders[ECHORET]=echoCoderRet[0];
-    menuEchoCoders[ECHORETATT]=echoCoderRetAtt[0];
             // ***  Reverb  ****
     revbVar[REVBDUR-1]=revbCoderDur;
     revbVar[REVBDURATT-1]=revbCoderDurAtt;
@@ -826,24 +838,11 @@ void menus_init(){
     revbVar[REVBSHIATT-1]=revbCoderShiAtt;
     revbVar[REVBRET-1]=revbCoderRet;
     revbVar[REVBRETATT-1]=revbCoderRetAtt;
-    menuRevbCoders[REVBMENU]=0;                 // line 0 du menu
-    menuRevbCoders[REVBDUR]=revbCoderDur[0];
-    menuRevbCoders[REVBDURATT]=revbCoderDurAtt[0];    
-    menuRevbCoders[REVBSHI]=revbCoderShi[0];
-    menuRevbCoders[REVBSHIATT]=revbCoderShiAtt[0];    
-    menuRevbCoders[REVBRET]=revbCoderRet[0];
-    menuRevbCoders[REVBRETATT]=revbCoderRetAtt[0];
     // ***  Lfm  ****     
-    for(uint8_t c=0;c<CODER_NB;c++){menuLfmCoders[c]=0;}        
+    for(uint8_t l=0;l<MAX_LFM;l++){lfmTempLoad(l);}
     for(uint8_t in=0;in<LFM_INPUTS_NB;in++){
-        for(uint8_t l=0;l<MAX_LFM;l++){
-            tempLfmCoders[in*2][l]=lfmCoder[in][l];         //>>(sizeof(lfmCoder[0][0])*8-MAX_ATT_CODER_SHIFT-1);
-            tempLfmCoders[in*2+1][l]=lfmCoderAtt[in][l];
-        }   
         lfmVar[in*2]=tempLfmCoders[in*2];            // inputs data ptr
         lfmVar[in*2+1]=tempLfmCoders[in*2+1];        // inputs data ptr        
-        menuLfmCoders[in*2+1]=tempLfmCoders[in*2][0];    // level of input in, mux 0
-        menuLfmCoders[in*2+2]=tempLfmCoders[in*2+1][0];  // attenuator of input in, mux 0
     }                         
     
     // ***  Sequencer  ****  (line = sequencer)
@@ -851,11 +850,6 @@ void menus_init(){
     seqVar[SEQGLEVATT-1]=seqCoderGLevAtt;               // seqVar[1]
     seqVar[SEQMODE-1]=seqCoderMode;
     seqVar[SEQSTEPSNB-1]=seqCoderStepsNb;
-    menuSeqCoders[SEQMENU]=0;                           // line 0 du menu
-    menuSeqCoders[SEQGLEV]=seqCoderGLev[0];
-    menuSeqCoders[SEQGLEVATT]=seqCoderGLevAtt[0];
-    menuSeqCoders[SEQMODE]=seqCoderMode[0];
-    menuSeqCoders[SEQSTEPSNB]=seqCoderStepsNb[0];
 
     //disp_lfm(255,(char*)"menu_Init");
 
@@ -1293,23 +1287,23 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
 
             case LMUX_____:
                 //printf("%c=%u:%u cc:%3u v:%3u la:%3u lc:%3u ",fl[varChge ? 1:0],line,coder-(varChge ? 1:0),cc16,lfmVar[coder-(varChge ? 1:0)][line],lfmCoderAtt[coder-(varChge ? 1:0)][line],lfmCoder[coder-(varChge ? 1:0)][line]); // varChge true uniquement avec coder>0
-                if(varChge){
-                // coder 0 : line ; 1:gen_level ; 2:genAtt ; 3:in1_level ; 4:in1_att ; 5:in2_level ; 6:in2_att ; 
-                    switch(coder){
-                        case 1:setLfmCoders(line,0,cc16,lfmCoderAtt[0][line]);break;
-                        case 2:setLfmCoders(line,0,lfmCoder[0][line],cc16);break;
-                        case 3:setLfmCoders(line,1,cc16,lfmCoderAtt[1][line]);break;
-                        case 4:setLfmCoders(line,1,lfmCoder[1][line],cc16);break;
-                        case 5:setLfmCoders(line,2,cc16,lfmCoderAtt[2][line]);break;
-                        case 6:setLfmCoders(line,2,lfmCoder[2][line],cc16);break;
-                        default:break;
-                    }
+                if(varChge && coder>=1 && coder<=2*LFM_INPUTS_NB){
+                // coder 0 : line ; coders 2*in+1 and 2*in+2: level and attenuator of input in (0: general gain ; 1 to LFM_INPUTS_NB-1: signals)
+                    const uint8_t in=(coder-1)>>1;
+                    if(((coder-1)&1)==0){setLfmCoders(line,in,cc16,lfmCoderAtt[in][line]);}       // level
+                    else{setLfmCoders(line,in,lfmCoder[in][line],cc16);}                          // attenuator
                 }
 //disp_lfm(line);
 //printf("c0:%u a0:%u c1:%u a1:%u c2:%u a2:%u out:%i\n",lfmCoder[0][line],lfmCoderAtt[0][line],lfmCoder[1][line],lfmCoderAtt[1][line],lfmCoder[2][line],lfmCoderAtt[2][line],lfmOutputValues[line]);
 //printf(" lc:%6u iv:%i out:%i\n",lfmCoder[coder-(varChge ? 1:0)][line],intermediateOutputValues[line],lfmOutputValues[line]);                
-                snprintf(buf+2,LINE_LEN-2,"%3u %3u %3u %3u %3u %3u",lfmCoder[0][line],lfmCoderAtt[0][line],lfmCoder[1][line],lfmCoderAtt[1][line],lfmCoder[2][line],lfmCoderAtt[2][line]);
-                break;
+                {                                                               // every input, level and attenuator: longer than buf (LFM_INPUTS_NB = 4: 34 characters of font 1)
+                    int n=snprintf(chanBuf,sizeof(chanBuf),"%u ",line);
+                    for(uint8_t in=0;in<LFM_INPUTS_NB;in++){
+                        n+=snprintf(chanBuf+n,sizeof(chanBuf)-n,"%3u %3u ",(unsigned)lfmCoder[in][line],(unsigned)lfmCoderAtt[in][line]);
+                    }
+                    if(!mode_scope){display(0,line*(12*2+1)+first_row,chanBuf,fgc,bgc,1);}
+                }
+                return;                                                         // displayed here, not with buf
 
             case ECHOs____: 
                 if(varChge){                   
@@ -1358,11 +1352,18 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
                     }
                 }
                 if(rev){mmCoderSetup(line);}                                    // the maxima of the field coders depend on the line and on the type
-                if(!mode_scope){mmLineDsp(line,rev);}
+                if(!mode_scope){
+                    mmLineDsp(line,rev);
+                    if(line==MM_LINES-1 || rev){mmLinksDsp();}                  // triangle and list, once both lines are displayed (redrawn only if something changed)
+                }
                 return;                                                         // displayed here, not with buf
 
             case SEQ______:                                                     // line = sequencer
                 if(varChge){
+                    if(coder==SEQSTEPSNB && seqCoderStepsNb[line]<1){          // number of steps: 1..SEQ_STEP_NB (setSeqCoders would turn 0 into 1 step:
+                        seqCoderStepsNb[line]=1;                                // two positions of the coder for the same length) ; the coder follows
+                        menuSeqCoders[SEQSTEPSNB]=1;
+                    }
                     switch (coder){                                             // coders_for_menu has already stored the new coder value in seqCoderXxx[line]
                         case SEQGLEV:
                         case SEQGLEVATT:
@@ -1437,6 +1438,7 @@ void fullMenuDsp(const char* title,const char* menu,uint8_t linesNb,uint8_t line
     first_row=begline;
     if(type==MENU0____){first_row=begline_menu0;}
     tft_fill_rect_blank(0,0,TFT_H,TFT_W);   // clear screen
+    if(type==MAPPING_2){mmLinksValid=false;}  // mapping menu: triangle and list to be drawn again
     title_dsp(title,0,type);
     uint8_t bgl=0;                          // first line to display
     if(type==MENU0____){bgl=1;}             // skip unused MENU0___ entry
@@ -1470,6 +1472,9 @@ static void menuLineChange(uint8_t type,uint8_t line,uint16_t** var)
         case VOICES_FI:
         case VOICES_EF:
             vceTempLoad(line);
+            break;
+        case LMUX_____:                                         // lf mux menu (line = lf mux): the same for the copies of its coders
+            lfmTempLoad(line);
             break;
         default:break;
     }
@@ -1512,7 +1517,7 @@ static void menuSwitch(uint8_t type,uint8_t line,int s)
         case MAPPING_2:                                     // switch of the type coder: connection or disconnection
             if(s==MM_OBJ_CODER){
                 mmConnect();
-                mmLineDsp(MM_LINES-1-line,false);               // the other line: its triangle may change (the line of the cursor is displayed by coders_for_menu)
+                mmLineDsp(MM_LINES-1-line,false);               // the other line: the colour of its frame may change (the line of the cursor, the triangle and the list: menuLineDsp, called next by coders_for_menu)
             }
             break;
         case SEQCHAN__:                                     // line = channel: the switches of the step coders toggle the gates of the current segment

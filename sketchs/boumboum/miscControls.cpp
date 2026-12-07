@@ -77,9 +77,9 @@ static_assert(sizeof(lfmCoder[0][0]) == 2, "CODER_BASE_SHIFT assumes lfmCoder is
 
 // ************************* echo ****************************
 
-uint16_t echoCoderDur[MAX_ECHO];
-uint16_t echoCoderInj[MAX_ECHO];
-uint16_t echoCoderRet[MAX_ECHO];
+uint16_t echoCoderDur[MAX_ECHO];                                // retard entre son et répétition 0=20ms 127=1s
+uint16_t echoCoderInj[MAX_ECHO];                                // part ré-injectée 0=1 répétition 63=plein
+uint16_t echoCoderRet[MAX_ECHO];                                // volume d'écho dans la sortie (0=off env 1.1dB/cran max 63)
 uint16_t echoCoderDurAtt[MAX_ECHO];
 uint16_t echoCoderInjAtt[MAX_ECHO];
 uint16_t echoCoderRetAtt[MAX_ECHO];
@@ -1121,4 +1121,4 @@ void effectsReport()
                vc->echoLevel, vc->coderEcho, vc->coderEchoAtt, ctl_input_val[vc->voice_ctl_input_id[VECH]],
                vc->revbLevel, vc->coderReverb, vc->coderReverbAtt, ctl_input_val[vc->voice_ctl_input_id[VREV]]);
     }
-}
+}

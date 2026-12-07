@@ -7,7 +7,7 @@
 
 #include "rc_33tables.h"
 
-#define VERSION "v1.59"
+#define VERSION "v1.5a"
 
 #define PI 3.14159265359
 
@@ -171,21 +171,32 @@ typedef enum {
 #define SEQ_RESET_SW 17                 // sequencers menu: reset of the counter of the sequencer of the line
 
 // mapping menu (MAPPING_2): line MM_IN_LINE describes an input, line MM_OUT_LINE an output ; 3 fields per line
+// screen: the input in a frame under the title, the triangle (the output feeds the input), the output in a frame,
+// then the list of the inputs connected to the output (font 0)
 #define MM_LINES        2
-#define MM_OUT_LINE     0               // the output on top
-#define MM_IN_LINE      1               // the input below ; the cursor is on it when the menu opens
+#define MM_IN_LINE      0               // the input on top ; the cursor is on it when the menu opens
+#define MM_OUT_LINE     1               // the output below
 #define MM_OBJ_CODER    15              // type of object (objects.def) ; its switch connects / disconnects
 #define MM_NUMOBJ_CODER 16              // number of the object
 #define MM_NUMIO_CODER  17              // number of the input (line MM_IN_LINE) or of the output (line MM_OUT_LINE)
 #define MM_EMPTY        0xFF            // empty field
-#define MM_FONT         2               // font of the lines (16 x 32: the largest that holds a line in 320 pixels)
+#define MM_FONT         2               // font of the lines (16 x 32)
 #define MM_TYPE_CHARS   (OBJECTS_NAME_LEN-2)    // field widths, in characters: name of the type (6)
 #define MM_NUM_CHARS    2                       // number of the object
 #define MM_IO_CHARS     OBJ_IO_NAME_LEN         // name of the input or output (4 characters, 5 with the channel of a sequencer)
-#define MM_LINE_CHARS   (MM_TYPE_CHARS+1+MM_NUM_CHARS+1+MM_IO_CHARS+1)   // the 3 fields and their spaces, before the triangle
-#define MM_LINE_CELLS   (MM_LINE_CHARS+2)       // a line on the screen: the fields, the triangle (or a space) and a last space
-#define MM_LINE_GAP     8               // pixels between the 2 lines
-#define MM_Y_CENTER     (TFT_H/3)       // vertical centre of the 2 lines
+#define MM_TEXT_CHARS   (MM_TYPE_CHARS+1+MM_NUM_CHARS+1+MM_IO_CHARS)     // the 3 fields and their spaces (15)
+#define MM_FRAME_Y0     32              // top of the frame of line 0, under the title
+#define MM_FRAME_H      (2+LNK_FONT32_H+2)      // 1 pixel of frame, 1 black pixel, the text, 1 black pixel, 1 pixel of frame (36)
+#define MM_FRAME_GAP    (MM_UP_PICTO_H+2)       // between the 2 frames: the triangle and 1 pixel on each side (10)
+#define MM_FRAME_Y(l)   (MM_FRAME_Y0+(l)*(MM_FRAME_H+MM_FRAME_GAP))      // top of the frame of line l
+#define MM_LIST_Y       (MM_FRAME_Y(1)+MM_FRAME_H+2)                     // first line of the list of the connected inputs (116)
+#define MM_LIST_LINE_H  LNK_FONT6_H                                      // font 0: 10 pixels per line
+#define MM_LIST_LINES   ((TFT_H-MM_LIST_Y)/MM_LIST_LINE_H)               // lines of the list (12) ; when there are more inputs, the last one is "..."
+#define MM_COL_TEXT     COL_GREEN       // text of the lines (reversed on the line of the cursor)
+#define MM_COL_FREE     COL_GREEN       // frame: no connection
+#define MM_COL_LINKED   LNK_RGB_SKY_BLUE        // frame: at least one connection
+#define MM_COL_OTHER    COL_GREEN       // list: an input connected to the output
+#define MM_COL_SELF     COL_YELLOW      // list: the input of line 0, when it is connected to the output
 
 #define MAX_STEP_FRA 65536  // décimales ratio sampleFreq/currFreq/adsr
 
@@ -268,7 +279,7 @@ typedef enum {
 #define DIM_COEFS       {0, 2, 6, 16, 32, 64, 128, 256}  // brightness levels 0..7, factor /256
 #define WS_LATCH_US     600         // min time between end of ws DMA and next transfer (PIO FIFO + LED latch)
 
-#define NBLEDS          51          // LEDs on the strip (50 on the proto): ADSR, LFO, touch buttons, then the sequencers
+#define NBLEDS          (SEQ_FIRST_LED+MAX_SEQ*SEQ_WS_2SHOW)   // LEDs on the strip: ADSR, LFO, touch buttons, then the sequencers
 #define SPEC            16          // ws_show_3: width of the moving light spot
 #define MINCOL          2           // ws_show_3: first colour of the cycle (skips off and white)
 #define COLCYCLENB      2           // ws_show_3: strip turns before changing colour
@@ -282,7 +293,7 @@ typedef enum {
 #define WS3_K_EDGE      13
 #define WS3_K_BACK      3           // outside the spot
 
-// colours of the WS2812 LEDs: the numbers of the palette of protocole.h (the same list for the LEDs and the screen ; LED values in colPal, leds.cpp)
+// colours of the WS2812 LEDs: the numbers of the palette of protocole_serie_esp.h (the same list for the LEDs and the screen ; LED values in colPal, leds.cpp)
 #define WS_COL_OFF           LNK_PAL_OFF
 #define WS_COL_WHITE         LNK_PAL_WHITE
 #define WS_COL_RED           LNK_PAL_RED
@@ -442,10 +453,11 @@ enum Seq_modes {
 #define SEQ_S_DOWN      0x02
 #define SEQ_TRIG_TLEV   1                       // trigger level of the start/stop and clock inputs (same as ADSR_START_TLEV)
 #define SEQ_SEG_STEPS   8                       // steps of a segment: one step coder each in the channel menu
-#define SEQ_SEG_NB      2                       // segments of a sequencer
+#define SEQ_SEG_NB      4                       // segments of a sequencer
 #define SEQ_STEP_NB     (SEQ_SEG_NB*SEQ_SEG_STEPS)
 #define SEQ_STEP_SHIFT  __builtin_ctz(SEQ_STEP_NB)              // counter output: step << (15 - SEQ_STEP_SHIFT)
 static_assert(SEQ_STEP_NB == (1 << SEQ_STEP_SHIFT), "SEQ_STEP_NB must be a power of 2 (counter output)");
+static_assert(SEQ_STEP_NB <= 32, "the RND modes keep the steps of a window in a 32-bit mask (seqRndLeft)");
 #define SEQ_CNT_IDLE    0xFF                                    // seqCount before the first step of a course (after a reset or the end of a one-way course)
 static_assert(SEQ_STEP_NB < SEQ_CNT_IDLE, "SEQ_CNT_IDLE must not be a count of steps");
 
@@ -464,12 +476,11 @@ static_assert(GATE_PICTO >= SEQ_PICTO_FIRST + SEQ_PICTOS_NB, "the gate pictogram
 #define RUN_PICTO_W             8                               // one character cell of font 1 wide: the text after it does not move
 #define RUN_PICTO_H             9
 #define RUN_PICTO_BYTES         (((RUN_PICTO_W) + 7) / 8 * (RUN_PICTO_H))       // 9
-#define MM_RIGHT_PICTO          22                              // mapping menu: triangle pointing right, end of the output line (mmRightPict, pictos.cpp)
-#define MM_LEFT_PICTO           23                              // mapping menu: triangle pointing left, end of the input line (mmLeftPict, pictos.cpp)
-#define MM_PICTO_W              16                              // an equilateral triangle: one character cell of font 2 wide (LNK_FONT32_W)
-#define MM_PICTO_H              15
-#define MM_PICTO_BYTES          (((MM_PICTO_W) + 7) / 8 * (MM_PICTO_H))         // 30
-static_assert(MM_RIGHT_PICTO > RUN_PICTO && MM_LEFT_PICTO > RUN_PICTO && MM_RIGHT_PICTO != MM_LEFT_PICTO, "the pictograms of the mapping menu must have numbers of their own");
+#define MM_UP_PICTO             22                              // mapping menu: triangle pointing up, between the 2 frames (mmUpPict, pictos.cpp)
+#define MM_UP_PICTO_W           15                              // base 15, height 8: 2 pixels more on every row
+#define MM_UP_PICTO_H           8
+#define MM_UP_PICTO_BYTES       (((MM_UP_PICTO_W) + 7) / 8 * (MM_UP_PICTO_H))   // 16
+static_assert(MM_UP_PICTO > RUN_PICTO, "the pictogram of the mapping menu must have a number of its own");
 
 /* inputs/outputs */
 
@@ -644,8 +655,8 @@ static_assert(MAX_SEQ<=10 && SEQ_CHANNEL_NB<=10, "the names of the sequencer out
 /* display */
 
 // link to the ESP32 display: packets, orders, codes in the texts, fonts, palette, RGB565() and COL_xxx colours
-// are in protocole.h, shared with the ESP32 program (folder of the ESP32 project, see CMakeLists.txt)
-#include "protocole.h"
+// are in protocole_serie_esp.h, shared with the ESP32 program (folder of the ESP32 project, see CMakeLists.txt)
+#include "protocole_serie_esp.h"
 static_assert(COLNB == LNK_PAL_NB, "the LED colours (colPal) and the palette of the screen have the same numbers");
 
 //#define ST7789
@@ -673,7 +684,7 @@ static_assert(COLNB == LNK_PAL_NB, "the LED colours (colPal) and the palette of 
 
 #ifndef ST7789
 
-// Câblage : Pico GP16 vers P3 IO35, P3 IO22 vers Pico GP18, et GND vers GND (protocole.h, section 1)
+// Câblage : Pico GP16 vers P3 IO35, P3 IO22 vers Pico GP18, et GND vers GND (protocole_serie_esp.h, section 1)
 
 #define DISP_UART      uart0
 #define DISP_PIN_TX    16       // to the ESP32 IO35 (its UART RX)
@@ -702,6 +713,9 @@ static_assert(COLNB == LNK_PAL_NB, "the LED colours (colPal) and the palette of 
 // LEDs of the strip (WS2812): every block must hold its objects, and the whole strip NBLEDS
 static_assert(ADSR_WS_2SHOW <= MAX_ADSR && LFOS_WS_2SHOW <= MAX_LFO && TB_WS_2SHOW <= MAX_TBUT, "more LEDs than objects");
 static_assert(MUTE_TBUT < TB_WS_2SHOW && SEQ_TBUT < TB_WS_2SHOW, "the mute and sequencer touch buttons must have a LED");
-static_assert(SEQ_FIRST_LED + MAX_SEQ*SEQ_WS_2SHOW <= NBLEDS, "the LEDs of the sequencers go beyond NBLEDS");
+//static_assert(SEQ_FIRST_LED + MAX_SEQ*SEQ_WS_2SHOW <= NBLEDS, "the LEDs of the sequencers go beyond NBLEDS");
+#if ((SEQ_FIRST_LED + MAX_SEQ*SEQ_WS_2SHOW) > NBLEDS)
+#warning "the LEDs of the sequencers go beyond NBLEDS"
+#endif
 
 #endif  // _CONST_H_
