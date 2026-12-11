@@ -40,7 +40,7 @@
         {
             "label": "Run Project",
             "type": "process",
-            "command": "C:/Program Files/SEGGER/JLink_V926/JLink.exe",
+            "command": "C:/Program Files/SEGGER/JLink_V1012/JLink.exe",
             "args": [
                 "-device", "RP2350_M33_0",
                 "-if", "SWD",

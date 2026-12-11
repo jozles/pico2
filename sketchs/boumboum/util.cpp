@@ -313,6 +313,9 @@ void setup(){
 
     // ****** coders ******
     coderInit(CODER_GPIO_CLOCK,CODER_GPIO_DATA,CODER_GPIO_SW,CODER_NB,CODER_TIMER_POLLING_INTERVAL_MS,CODER_STROBE_NUMBER);
+#ifdef TEST_CPLD
+    test_cpld();                                // soldering test of the PCB and the CPLD: never returns
+#endif
     coderSetup(nullptr,nullptr,nullptr,nullptr,0);
 
     // ****** ws2812 ******
@@ -398,11 +401,11 @@ void setup(){
     setVoiceAmplCoders(&voices[0],WSIN,cga,0);
 
     printf("waiting emergency tb to continue\n");
-    gpio_irq_set = false;            // wait for the touch button to start
-    while(!gpio_irq_set){
-        debug_ticker();
-        ledblinkn(3);
-    }
+    // gpio_irq_set = false;            // wait for the touch button to start
+    // while(!gpio_irq_set){
+    //     debug_ticker();
+    //     ledblinkn(3);
+    // }
     gpio_irq_set=false;
 #ifndef ST7789
     snprintf(waitLine,sizeof(waitLine),"pico2 running, waiting %c%ctb%c to continue %c%c%c%c",          // the same line, pictogram in green

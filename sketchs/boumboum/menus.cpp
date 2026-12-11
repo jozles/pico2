@@ -1600,9 +1600,9 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
                 menuLineDsp(text,line,line_len,true,object_type,0,line,mode_scope,NO_VAR_CHANGE);
             }
 
-            if(tbChge(MUTE_TBUT,title,line,object_type)){i2s_start(!i2s_running);muteLedUpdate();title_dsp(title,line,object_type);}
-            tbChge(SEQ_TBUT,title,line,object_type);   
-
+            // if(tbChge(MUTE_TBUT,title,line,object_type)){i2s_start(!i2s_running);muteLedUpdate();title_dsp(title,line,object_type);}
+            // tbChge(SEQ_TBUT,title,line,object_type);   
+i2s_start(true);
             const uint8_t seqRun=seqPoll();                     // LEDs of the steps ; sequencers started or stopped by the interrupt (start/stop input, end of a one-way course)
             if(seqRun && object_type==SEQ______){               // their line again, for the triangle
                 for(uint8_t s=0;s<MAX_SEQ;s++){

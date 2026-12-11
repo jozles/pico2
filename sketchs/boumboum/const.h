@@ -9,6 +9,8 @@
 
 #define VERSION "v1.5a"
 
+//#define PROTO
+
 #define PI 3.14159265359
 
 #define BB_TEST_MODE
@@ -423,6 +425,7 @@ static_assert(((ECHO_BUF_LEN * 2) % 4) == 0, "the DMA clears bufEcho with 32-bit
 //#define TEST_WSLEDS
 //#define TEST_PING
 //#define TEST_A
+#define TEST_CPLD                                               // soldering test of the PCB and the CPLD: test_cpld() (coder.cpp), in setup, never returns
 //#define TEST_CODERS                                             // coder test: test_coders(), log of the states read by the coder handler
 //#define CODER_LOG_LEN     256                                   // coder test: entries of the log (power of 2)
 //#define TEST_SYNTH_LEVEL                                        // general level test: test_synth_level(), touch button 5 starts every step

@@ -59,6 +59,8 @@ bool coderTimerHandler();
 
 void slow_coder_test(uint32_t ms);
 
+void test_cpld();                      // TEST_CPLD: soldering test of the PCB and the CPLD (never returns)
+
 void coderSetup(volatile int16_t* cTC,volatile bool* cTS,volatile bool* cTB,uint16_t* maxi,uint8_t nb);
 
 
