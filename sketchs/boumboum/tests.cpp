@@ -299,7 +299,7 @@ void oldTest()
     #define VOICE1 0x40
     #define VOICE2 0x20
     #define VOICE3 0x10
-    uint8_t action=VOICE0|VOICE1|VOICE3;
+    uint8_t action=VOICE0|VOICE1|VOICE2|VOICE3;
 
     uint16_t coderLfo5Hz=calcLfoCoderFreq(5);             //3392;         // 5Hz 
     uint16_t coderLfo5_5Hz=calcLfoCoderFreq(5.5f);        //3392;         // 5Hz 
@@ -354,41 +354,76 @@ void oldTest()
 
     // config voice 1
     if((action&VOICE1) != 0){
+
+#define SEQ_MODULATION        
         
         uint8_t  v=1;
         uint8_t  filtLfo=6;
         uint8_t  adsr=1;
-        uint8_t adsrLfo=3;
-        uint8_t v_f_att=5;    // 4 crans 1/2 ton ; MAX_ATT_CODER_VAL-1;
-        voiceConfig(v,WSIN,calcCoderFreq(400.0f),v_f_att,1,coderLfo5Hz,0,5,adsr,adsrLfo,coderLfo8sec,1,0); //1740 3392 1200
+        uint8_t  adsrLfo=3;
+#ifdef SEQ_MODULATION
+        float    freq=100;
+        uint8_t  vibLfo=1;                       // vibrato lfo, mixed with the sequencer
+        uint8_t  vibLfoAtt=5;                    // vibrato depth (the former frequency attenuator)
+        uint8_t  freqLfm=3;
+        uint8_t  freqLfo=0;
+        uint8_t  v_f_att=MAX_ATT_CODER_VAL-1;    // 4 crans 1/2 ton ; 5 ; MAX_ATT_CODER_VAL-1;
+        uint8_t  filtLfm=2;
+        uint8_t  filtLfoAtt=100;                 // depth of the filter sweep (as with the filter attenuator)        
+        setVoiceFilter(&voices[1],calcCoderFreq(freq),v_f_att,150,0,255);
+
+        // filter lfm
+        setLfmCoders(filtLfm,0,MAX_CODER_VAL,0);              // general gain: 1
+        setLfmCoders(filtLfm,1,0,MAX_ATT_CODER_VAL);          // input 1: sequencer value, whole
+        setLfmCoders(filtLfm,2,0,filtLfoAtt);                 // input 2: filter lfo
+        setLfmCoders(filtLfm,3,0,0);                          // input 3: unused
+        obj_connect(lfmInId(filtLfm,2),objects_first_output_id[LFO______]+filtLfo*LFO_OUTPUTS_NB+LTRI);    // lfo 6 -> lfm input 2
+        obj_connect(objects_first_input_id[VOICE____]+v*VOICES_INPUTS_NB+VFIL,lfmOutId(filtLfm));         // lfm -> filter cutoff        
+        
+        // frequency lfm
+        setLfmCoders(freqLfm,0,MAX_CODER_VAL,0);              // general gain: 1
+        setLfmCoders(freqLfm,1,0,MAX_ATT_CODER_VAL);          // input 1: sequencer value, whole
+        setLfmCoders(freqLfm,2,0,vibLfoAtt);                  // input 2: vibrato lfo
+        setLfmCoders(freqLfm,3,0,0);                          // input 3: unused
+        setLfosFrCoders(vibLfo,coderLfo5Hz,0);
+        setLfosFrequency(vibLfo);
+        setLfosCycleRCoders(vibLfo,MAXCODER_RC/2,0);          // symmetric triangle, as sub_lfo does
+        obj_connect(lfmInId(freqLfm,2),objects_first_output_id[LFO______]+vibLfo*LFO_OUTPUTS_NB+LTRI);   // lfo 1 -> lfm 3 input 2        
+#else
+        float    freq=400;
+        uint8_t  freqLfo=1;
+        uint8_t v_f_att=5;    // 4 crans 1/2 ton ; 5 ; MAX_ATT_CODER_VAL-1;
+        setVoiceFilter(&voices[1],calcCoderFreq(freq),100,150,0,255); 
+        obj_connect(objects_first_input_id[VOICE____]+1*VOICES_INPUTS_NB+VFIL,objects_first_output_id[LFO______]+filtLfo*LFO_OUTPUTS_NB+LTRI);
+#endif        
+        voiceConfig(v,WSIN,calcCoderFreq(freq),v_f_att,freqLfo,coderLfo5Hz,0,5,adsr,adsrLfo,coderLfo8sec,1,0); //1740 3392 1200
         //voiceConfig(v,WSIN,calcCoderFreq(350.0f),7,1,3392,0,30,adsr,3,calcLfoCoderFreq(0.12),1,0);   //calcLfoCoderFreq(5.5)
 
         asetup(adsr,96,60,11,90);
-
-        setVoiceFilter(&voices[1],calcCoderFreq(400.0f),100,150,0,255);
-        
+     
         setLfosFrCoders(filtLfo,coderLfo6sec,0);    //1384
         setLfosFrequency(filtLfo);
         setLfosCycleRCoders(filtLfo,0,0);     //MAXCODER_RC/2,0);
 
-        obj_connect(objects_first_input_id[VOICE____]+1*VOICES_INPUTS_NB+VFIL,objects_first_output_id[LFO______]+filtLfo*LFO_OUTPUTS_NB+LTRI);
-
         setVoiceAmplCoders(&voices[v],5,30,0);
 
         // séquenceur
-        /*uint8_t seq=1;
+#ifdef SEQ_MODULATION
+        uint8_t seq=1;
         uint8_t seqChan=0;
-        seqCoderGLev[seq]=0;
+        seqCoderGLev[seq]=MAX_CODER_VAL;
         seqCoderStepsNb[seq]=SEQ_STEP_NB;
         setSeqCoders(seq,seqCoderGLev[seq],seqCoderGLevAtt[seq],seqCoderMode[seq],seqCoderStepsNb[seq]);
-        uint8_t sSLev[SEQ_STEP_NB]={0,16,28,48,64,76,96,112,124,144,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+        uint8_t sSLev[SEQ_STEP_NB]={96,96+16,96+28,96+48,96+64,96+76,96+96,96+0,96+0,96+0,96+0,48+28,48+16,48+0,96+0,48+16,96+0,48+28,0+0,0+16,0+28,0+48,96+0,96+0,96+0,96+0,96+0,96+0,96+0,96+0,96+0};
         uint8_t sSGate[SEQ_STEP_NB]={1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
         for(uint8_t l=0;l<SEQ_STEP_NB;l++){setSeqStep(seq,seqChan,l,sSLev[l]);}
         for(uint8_t g=0;g<SEQ_STEP_NB;g++){seqStepCtl[seq][g][seqChan]=sSGate[g];}
-        obj_connect(objects_first_input_id[VOICE____]+v*VOICES_INPUTS_NB+VFRQ,objects_first_output_id[SEQUENCER]+SEQ_OUT_VALUE(0)*MAX_SEQ+seq);    // value of channel 0 -> frequency        
+        obj_connect(lfmInId(filtLfm,1),objects_first_output_id[SEQUENCER]+SEQ_OUT_VALUE(0)*MAX_SEQ+seq);   // sequencer value -> lfm input 1        
+        obj_connect(lfmInId(freqLfm,1),objects_first_output_id[SEQUENCER]+SEQ_OUT_VALUE(0)*MAX_SEQ+seq);   // sequencer value -> lfm 3 input 1
+        obj_connect(objects_first_input_id[VOICE____]+v*VOICES_INPUTS_NB+VFRQ,lfmOutId(freqLfm));          // lfm 3 -> frequency
         obj_connect(objects_first_input_id[SEQUENCER]+seq*SEQ_INPUTS_NB+SEQ_CK,objects_first_output_id[LFO______]+adsrLfo*LFO_OUTPUTS_NB+LTRI);            // lfo -> clock        
         seqStatus[seq]|=SEQ_S_RUN_BIT;  // start seq
-        */
+#endif
     }
 
     //  config voice2 (touch button 0)
@@ -433,7 +468,7 @@ void oldTest()
         vsetup(voice,calcCoderFreq(1100.0f),MAX_ATT_CODER_VAL,0,120);       // 220 Hz, frequency input whole (256), sine level 0, sine input attenuator 120
 
         // lfo : fréquence
-        uint8_t lfo=5;
+        uint8_t lfo=7;
         setLfosFrCoders(lfo,calcLfoCoderFreq(3.0f),0); // 1819 0.375hz ; 2239 0.75hz ; 2659 1.5hz ; 3079 3hz ; 3499 6hz
         //setLfosFrequency(lfo);        
 
