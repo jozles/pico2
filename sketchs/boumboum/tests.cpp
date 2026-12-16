@@ -24,6 +24,7 @@
 #include "input_tables_management.h"
 #include "sound_level_management.h"
 #include "miscControls.h"
+#include "sequencer.h"
 
 extern struct Voice voices[];
 
@@ -51,10 +52,12 @@ extern volatile bool* coderTouchB;
 extern bool oldCTB[CODER_NB];
 
 extern uint16_t  seqCoderGLev[MAX_SEQ];
+extern uint16_t  seqCoderGLevAtt[MAX_SEQ];                            // attenuator of the level input, 0..MAX_ATT_CODER_VAL
 extern uint16_t  seqCoderStepLev[MAX_SEQ][SEQ_STEP_NB][SEQ_CHANNEL_NB];
 extern uint8_t   seqStepCtl[MAX_SEQ][SEQ_STEP_NB][SEQ_CHANNEL_NB];
 extern uint16_t  seqCoderStepsNb[MAX_SEQ];
 extern uint8_t   seqStatus[MAX_SEQ];
+extern uint16_t  seqCoderMode[MAX_SEQ];                               // mode coder (sets seqMode)
 
 extern uint16_t  echoCoderDur[MAX_ECHO];
 extern uint16_t  echoCoderInj[MAX_ECHO];
@@ -355,7 +358,9 @@ void oldTest()
         uint8_t  v=1;
         uint8_t  filtLfo=6;
         uint8_t  adsr=1;
-        voiceConfig(v,WSIN,calcCoderFreq(400.0f),5,1,coderLfo5Hz,0,5,adsr,3,coderLfo8sec,1,0); //1740 3392 1200
+        uint8_t adsrLfo=3;
+        uint8_t v_f_att=5;    // 4 crans 1/2 ton ; MAX_ATT_CODER_VAL-1;
+        voiceConfig(v,WSIN,calcCoderFreq(400.0f),v_f_att,1,coderLfo5Hz,0,5,adsr,adsrLfo,coderLfo8sec,1,0); //1740 3392 1200
         //voiceConfig(v,WSIN,calcCoderFreq(350.0f),7,1,3392,0,30,adsr,3,calcLfoCoderFreq(0.12),1,0);   //calcLfoCoderFreq(5.5)
 
         asetup(adsr,96,60,11,90);
@@ -369,6 +374,21 @@ void oldTest()
         obj_connect(objects_first_input_id[VOICE____]+1*VOICES_INPUTS_NB+VFIL,objects_first_output_id[LFO______]+filtLfo*LFO_OUTPUTS_NB+LTRI);
 
         setVoiceAmplCoders(&voices[v],5,30,0);
+
+        // séquenceur
+        /*uint8_t seq=1;
+        uint8_t seqChan=0;
+        seqCoderGLev[seq]=0;
+        seqCoderStepsNb[seq]=SEQ_STEP_NB;
+        setSeqCoders(seq,seqCoderGLev[seq],seqCoderGLevAtt[seq],seqCoderMode[seq],seqCoderStepsNb[seq]);
+        uint8_t sSLev[SEQ_STEP_NB]={0,16,28,48,64,76,96,112,124,144,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+        uint8_t sSGate[SEQ_STEP_NB]={1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
+        for(uint8_t l=0;l<SEQ_STEP_NB;l++){setSeqStep(seq,seqChan,l,sSLev[l]);}
+        for(uint8_t g=0;g<SEQ_STEP_NB;g++){seqStepCtl[seq][g][seqChan]=sSGate[g];}
+        obj_connect(objects_first_input_id[VOICE____]+v*VOICES_INPUTS_NB+VFRQ,objects_first_output_id[SEQUENCER]+SEQ_OUT_VALUE(0)*MAX_SEQ+seq);    // value of channel 0 -> frequency        
+        obj_connect(objects_first_input_id[SEQUENCER]+seq*SEQ_INPUTS_NB+SEQ_CK,objects_first_output_id[LFO______]+adsrLfo*LFO_OUTPUTS_NB+LTRI);            // lfo -> clock        
+        seqStatus[seq]|=SEQ_S_RUN_BIT;  // start seq
+        */
     }
 
     //  config voice2 (touch button 0)
@@ -426,8 +446,9 @@ void oldTest()
         uint8_t seqChan=0;
         seqCoderGLev[seq]=12;
         seqCoderStepsNb[seq]=SEQ_STEP_NB;
-        uint8_t sSLev[SEQ_STEP_NB]={0,0,78,30,78,0,30,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
-        uint8_t sSGate[SEQ_STEP_NB]={0,0,1,1,1,0,1,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+        setSeqCoders(seq,seqCoderGLev[seq],seqCoderGLevAtt[seq],seqCoderMode[seq],seqCoderStepsNb[seq]);
+        uint8_t sSLev[SEQ_STEP_NB]={0,0,78,30,78,0,30,0,0,0,0,0,0,0,0,0,0,0,0,0,202,0,0,0,0,0,0,0,0,0,0,0};
+        uint8_t sSGate[SEQ_STEP_NB]={0,0,1,1,1,0,1,0,0,0,0,0,1,1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0};
         for(uint8_t l=0;l<SEQ_STEP_NB;l++){setSeqStep(seq,seqChan,l,sSLev[l]);}
         for(uint8_t g=0;g<SEQ_STEP_NB;g++){seqStepCtl[seq][g][seqChan]=sSGate[g];}
         seqStatus[seq]|=SEQ_S_RUN_BIT;  // start seq

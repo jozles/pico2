@@ -1,0 +1,28 @@
+
+
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Pico 2 Debug (J-Link)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "openocd",
+
+            "serverpath": "C:/Users/jozle/.pico-sdk/openocd/0.12.0+dev/openocd.exe",
+            "searchDir": [
+                "C:/Users/jozle/.pico-sdk/openocd/0.12.0+dev/scripts"
+            ],
+            "configFiles": [
+                "C:/Users/jozle/.pico-sdk/openocd/0.12.0+dev/scripts/interface/jlink.cfg",
+                "C:/Users/jozle/.pico-sdk/openocd/0.12.0+dev/scripts/target/rp2350.cfg"
+            ],
+
+            "executable": "${workspaceFolder}/build/${workspaceFolderBasename}.elf",
+            "gdbPath": "C:/arm-gcc/bin/arm-none-eabi-gdb.exe",
+            "runToMain": true
+        }
+    ]
+}
+
+

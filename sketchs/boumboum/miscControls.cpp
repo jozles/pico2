@@ -173,7 +173,6 @@ void fillDur(void)
 {
     // stepTableQ16 : transfo des DUR_ECH_NB valeurs linéaires en courbe +-log pour ergonomie coder
     // production yTableQ16 voir tableau excel
-    const uint32_t yMax = yTableQ16[DUR_ECH_NB-1];      // 65532
     for (uint32_t d = 0; d < DUR_ECH_NB; d++) {
         uint32_t y = yTableQ16[d];
         if (y == 0) y = 1;
