@@ -1,3 +1,4 @@
+#include <string.h>
 #include <stdio.h>
 #include <stdint.h>
 #include "pico/stdlib.h"
@@ -347,6 +348,59 @@ void slow_coder_test(uint32_t ms){
     sleep_ms(ms);//printf("%d\n",test_cnt++);
     }
 }
+
+#ifdef TEST_CPLD
+// soldering test of the PCB and the CPLD (never returns): at each loop, CLR, then for each of the CODER_NB positions
+// the inputs are read, then a clock pulse moves the CPLD to the next position (CODER_NB pulses per loop).
+// A new line is printed when an input changes: for each position, CK DT SW then the touch button (T), 1 = high level.
+// When 2 inputs or more change between two loops (1 ms), an error line lists them: short circuit between them?
+// (turning a coder very fast can also change CK and DT within 1 ms)
+// Must run before the timer starts (the timer handler drives the same CLK and CLR pins).
+#define TEST_CPLD_INPUTS 4
+static const char* const testCpldNames[TEST_CPLD_INPUTS]={"CK","DT","SW","T"};
+void test_cpld(){
+    const uint8_t pins[TEST_CPLD_INPUTS]={CODER_GPIO_CLOCK,CODER_GPIO_DATA,CODER_GPIO_SW,MUXED_TOUCH_PIN};
+    gpio_init(MUXED_TOUCH_PIN);gpio_set_dir(MUXED_TOUCH_PIN,GPIO_IN);   // not initialised yet at this point of setup
+    printf("\nCPLD test: per position  CK DT SW . T  (1 = high)\n");
+    for(uint8_t cod=0;cod<coder_nb;cod++) printf("%-7u",cod);
+    printf("\n");
+    uint8_t last[CODER_NB];                                         // inputs of each position at the previous loop: bit i = pins[i]
+    bool first=true;
+    while(1){
+        uint8_t now[CODER_NB];
+        gpio_put(CODER_CLK_CNT_PIN,0);
+        gpio_put(CODER_CLR_CNT_PIN,1);sleep_us(2);gpio_put(CODER_CLR_CNT_PIN,0);     // CPLD counter at position 0
+        sleep_us(2);
+        for(uint8_t cod=0;cod<coder_nb;cod++){
+            uint32_t in=gpio_get_all();
+            now[cod]=0;
+            for(uint8_t i=0;i<TEST_CPLD_INPUTS;i++) now[cod]|=((in>>pins[i])&1)<<i;
+            gpio_put(CODER_CLK_CNT_PIN,1);sleep_us(2);              // rising edge: next position
+            gpio_put(CODER_CLK_CNT_PIN,0);sleep_us(2);              // result lines stable before the next reading
+        }
+        uint8_t changes=0;
+        for(uint8_t cod=0;cod<coder_nb;cod++) changes+=__builtin_popcount(first ? 0 : (now[cod]^last[cod]));
+        if(first || changes!=0){
+            if(changes>=2){
+                printf("ERROR: %u inputs changed together:",changes);
+                for(uint8_t cod=0;cod<coder_nb;cod++){
+                    uint8_t d=now[cod]^last[cod];
+                    for(uint8_t i=0;i<TEST_CPLD_INPUTS;i++) if((d>>i)&1) printf(" pos %u %s,",cod,testCpldNames[i]);
+                }
+                printf("\n");
+            }
+            for(uint8_t cod=0;cod<coder_nb;cod++){
+                uint8_t v=now[cod];
+                printf("%u%u%u.%u  ",v&1,(v>>1)&1,(v>>2)&1,(v>>3)&1);
+                last[cod]=v;
+            }
+            printf("\n");
+            first=false;
+        }
+        sleep_ms(1);
+    }
+}
+#endif
 
 void coderSetup(volatile int16_t* cTC,volatile bool* cTS,volatile bool* cTB,uint16_t* maxi,uint8_t nb){
     coderTimerCount=cTC;

@@ -10,7 +10,7 @@
             //"servertype": "openocd",
             "servertype": "jlink",
             //"serverpath": "C:/Users/jozle/.pico-sdk/openocd/0.12.0+dev/openocd.exe",
-            "serverpath": "C:/Program Files/SEGGER/JLink_V926/JLinkGDBServerCL.exe",
+            "serverpath": "C:/Program Files/SEGGER/JLink_V1012/JLinkGDBServerCL.exe",
             /*"searchDir": [
                 "C:/Users/jozle/.pico-sdk/openocd/0.12.0+dev/scripts"
             ],
