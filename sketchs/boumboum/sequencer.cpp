@@ -11,10 +11,8 @@
 #include "hardware/sync.h"
 #include "hardware/pio.h"
 #include "leds.h"
-#ifdef TEST_SEQ
 #include "tests.h"
-#endif
-#include "hardware/dma.h"
+//#include "hardware/dma.h"
 
 // ---- coders (raw values, as the menu gives them) ----
 uint16_t    seqCoderGLev[MAX_SEQ];                               // level coder, 0..MAX_CODER_VAL
@@ -340,6 +338,9 @@ uint8_t seqPoll()
 {
 #ifdef TEST_SEQ
     testSeqPrint();
+#endif
+#ifdef TEST_IRQ_PROF
+    testIrqProfPrint();
 #endif
     uint8_t runChanged=0;
     for(uint8_t s=0;s<MAX_SEQ;s++){

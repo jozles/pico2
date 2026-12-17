@@ -67,10 +67,11 @@ volatile uint32_t lfosPhaseStep[MAX_LFO];       // Q16.16
 uint32_t          lfoPhase[MAX_LFO];            // Q16.16, replaces currLfoEch's fraction
 
 uint16_t    currLfoEch[MAX_LFO];
-uint32_t    lfoTime=1;                                          // synchrone avec le handler adsr 
+uint32_t    lfoTime=1;                                          // time of the last slot 
 uint32_t    lfoTimingInterval=1000/LFOS_SAMPLE_RATE;  
 int32_t     lfoScopeBufReal[MAX_LFO*OSC_SCOPE_BUFFER_LEN*BASIC_WAVES_NB];  // real values
 uint16_t    lfoScopeBufPtr=0;
+static uint32_t lfoSlot=0;                                      // ms of the round of lfoTimingInterval ms: this ms computes the LFOs l with l % lfoTimingInterval == lfoSlot
 
 uint16_t    lfosCycleR[MAX_LFO];                      // cycle ratio 
 uint16_t    lfosCoderCycleR[MAX_LFO];                 // cycle ratio coder value -64/+64
@@ -345,7 +346,7 @@ void __not_in_flash_func(setVoiceFreqCoders)(Voice* v, uint16_t coderFreq, uint1
 void __not_in_flash_func(setVoiceCycleR)(Voice* v)                                       // cycle ratio -> table number
 {
     int16_t id = v->voice_ctl_input_id[VCR_];
-    v->cycleR = (uint8_t)ctlCombine(v->coderCycleR, v->coderCycleRAtt, ctl_input_val[id], 9, INT32_MIN, INT32_MAX);    // shift 9: a full-scale input at full attenuator gives +-64 steps, one whole turn of the periodic table: fillVoiceBuffer_mono reads cycleR&63, and 256 is a multiple of 64
+    v->cycleR = (uint8_t)ctlCombine(v->coderCycleR, v->coderCycleRAtt, ctl_input_val[id], RC_INPUT_SHIFT, INT32_MIN, INT32_MAX);    // shift 9: a full-scale input at full attenuator gives +-64 steps, one whole turn of the periodic table: fillVoiceBuffer_mono reads cycleR&63, and 256 is a multiple of 64
 }
 
 void __not_in_flash_func(setVoiceCycleRCoders)(Voice* v, uint8_t coderCycleR, int16_t coderCycleRAtt)
@@ -544,12 +545,12 @@ void __not_in_flash_func(setLfosFrCoders)(uint8_t lfo, uint16_t coderFreq, uint1
 void __not_in_flash_func(setLfosCycleR)(uint8_t lfo)
 {
     const int16_t valeur = ctl_input_val[lfo_ctl_input_id[lfo][LCR_]];
-    lfosCycleR[lfo]=(uint16_t)(lfosCoderCycleR[lfo]+(((valeur>>9)*lfosCoderCycleRAtt[lfo])>>MAX_ATT_CODER_SHIFT));    // base + attenuated input (shift 9: one whole turn with a full-scale input) ; read as &63 by lfosHandler
+    lfosCycleR[lfo]=(uint16_t)(lfosCoderCycleR[lfo]+(((valeur>>RC_INPUT_SHIFT)*lfosCoderCycleRAtt[lfo])>>MAX_ATT_CODER_SHIFT));    // base + attenuated input (shift 9: one whole turn with a full-scale input) ; read as &63 by lfosHandler
 }*/
 // compute only: the cycle ratio from the stored coders and the stored value of the input
 void __not_in_flash_func(setLfosCycleR)(uint8_t lfo)
 {
-    lfosCycleR[lfo]=(uint16_t)ctlCombine(lfosCoderCycleR[lfo],lfosCoderCycleRAtt[lfo],ctl_input_val[lfo_ctl_input_id[lfo][LCR_]],9,INT32_MIN,INT32_MAX);   // shift 9: one whole turn with a full-scale input ; no clamp, read as &63 by lfosHandler
+    lfosCycleR[lfo]=(uint16_t)ctlCombine(lfosCoderCycleR[lfo],lfosCoderCycleRAtt[lfo],ctl_input_val[lfo_ctl_input_id[lfo][LCR_]],RC_INPUT_SHIFT,INT32_MIN,INT32_MAX);   // shift 9: one whole turn with a full-scale input ; no clamp, read as &63 by lfosHandler
 }
 
 // load the coders of the cycle ratio, then compute it
@@ -599,16 +600,18 @@ void dumpLfos()
 
 void __not_in_flash_func(lfosHandler)()
 {
-  if((millisCounter-lfoTime)>=lfoTimingInterval){             // >=: one computation every lfoTimingInterval ms exactly (> gave one ms more)
+  if(millisCounter!=lfoTime){                                   // one slot per ms: every LFO is still computed every lfoTimingInterval ms exactly, shifted by its slot
 //gpio_put(TST_PIN,1);    
     lfoTime=millisCounter;
+    const uint32_t slot=lfoSlot;
+    if(++lfoSlot>=lfoTimingInterval){lfoSlot=0;}
 
-    const int16_t *base32 = &rc_tables[32][0][0];       // base table 32 for the saw.
+    const int16_t *base32 = &rc_tables[RC_MID][0][0];           // base table 32 for the saw.
     
-    for(uint8_t l=0;l<MAX_LFO;l++){
+    for(uint32_t l=slot;l<MAX_LFO;l+=lfoTimingInterval){        // the LFOs of this slot only    
 
-        uint32_t rc = lfosCycleR[l]&63;                 // rc=0-63
-        uint32_t rcTableNb = (rc <= 32) ? rc : (64 - rc);
+        uint32_t rc = lfosCycleR[l]&RC_MASK;                 // rc=0-63
+        uint32_t rcTableNb = (rc <= RC_MID) ? rc : (MAXCODER_RC - rc);
 
         uint32_t ph = (lfoPhase[l] + lfosPhaseStep[l]) & LFO_PHASE_MASK;
         lfoPhase[l] = ph;
@@ -640,7 +643,7 @@ void __not_in_flash_func(lfosHandler)()
         if(ce<(RC_N_SAMPLES >> 1)){c2=(65536-tri)>>1;}
         else c2=tri>>1;
         c2=sign*c2;
-        if(rc>=32){c2=-c2;}
+        if(rc>RC_MID){c2=-c2;}
         out_id=ctl_output_id_chain[lfo_ctl_output_id[l][LSAW]];
         if (__builtin_expect(out_id != NO_LINK, 0)){update_inputs(out_id,c2);}
 
@@ -663,9 +666,12 @@ void __not_in_flash_func(lfosHandler)()
         lfoScopeBufReal[bufScopeOffset+LSAW]=c2;
         lfoScopeBufReal[bufScopeOffset+LSQR]=c3;
       }
+    
+    if(slot==lfoTimingInterval-1){                              // end of the round: every LFO has written this point of the scope
+        lfoScopeBufPtr++;
+        lfoScopeBufPtr&=OSC_SCOPE_BUFFER_LEN-1;
+    }
 
-    lfoScopeBufPtr++;
-    lfoScopeBufPtr&=OSC_SCOPE_BUFFER_LEN-1;
 //gpio_put(TST_PIN,0);    
   }
 }
@@ -862,9 +868,9 @@ gpio_put(TST_PIN,1);
     int32_t  pink_state_loc = v->pinkState;                               // each voice keeps its own pink noise state from one buffer to the next
 
 // init rc
-    const uint32_t rc           = v->cycleR & 63;                         // rc=0-63
-    const uint32_t rcTableNb    = (rc <= 32) ? rc : (64 - rc);
-    const bool     reverseCeIdx = (rc > 32);                              // was tested every sample as "if (rc > 32)"
+    const uint32_t rc           = v->cycleR & RC_MASK;                         // rc=0-63
+    const uint32_t rcTableNb    = (rc <= RC_MID) ? rc : (MAXCODER_RC - rc);
+    const bool     reverseCeIdx = (rc > RC_MID);                              // was tested every sample as "if (rc > 32)"
     const int16_t* rcTableCurr  = &rc_tables[rcTableNb][0][0];
 
 // square: target width in table units (0..2048) = 2 x position of the triangle peak, with a minimum width
@@ -1225,4 +1231,4 @@ void dmaDiags(uint8_t dma){
        dma_hw->ch[i2s_dma_chan1].transfer_count,
        dma_hw->ch[i2s_dma_chan1].read_addr);
 
-}*/
+}*/

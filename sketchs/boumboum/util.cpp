@@ -79,6 +79,11 @@ extern int16_t  lfm_ctl_input_id[LFM_INPUTS_NB][MAX_LFM];
 //extern char     ctl_output_name[MAX_OUTPUTS][IN_OUT_NAME_LEN];
 
 volatile uint32_t millisCounter;
+#ifdef TEST_IRQ_PROF
+volatile uint32_t irqProfMax[IRQ_PROF_NB];      // longest time of each handler since the last console line (us)
+volatile uint32_t irqProfSum[IRQ_PROF_NB];      // sum of the times since the last console line (us)
+volatile uint32_t irqProfCnt;                   // interrupts since the last console line
+#endif
 
 extern const uint8_t seqModePict[SEQ_PICTOS_NB][SEQ_PICTOS_BYTES];     // sequencer mode pictograms (pictos.cpp)
 extern const uint8_t gatePict[GATE_PICTO_BYTES];                        // active gate pictogram (pictos.cpp)
@@ -154,7 +159,7 @@ void __not_in_flash_func(blank32)(void *ptr, uint32_t len24)
 
 uint pwm_irq_slice=PWM_IRQ_SLICE;
 
-void __not_in_flash_func(pwm_irq_handler)() {
+/*void __not_in_flash_func(pwm_irq_handler)() {
 
     gpio_put(TST_PIN2,HIGH);
 
@@ -176,6 +181,31 @@ void __not_in_flash_func(pwm_irq_handler)() {
 
     bb_leds_handler();
 
+    gpio_put(TST_PIN2,LOW);
+}*/
+
+void __not_in_flash_func(pwm_irq_handler)() {
+
+    gpio_put(TST_PIN2,HIGH);
+#ifdef TEST_IRQ_PROF
+    const uint32_t tIrq0=time_us_32();
+#endif
+
+    pwm_hw->intr = 1u << pwm_irq_slice; // pwm_clear_irq(pwm_irq_slice);   // slice 0 (clear irq)
+
+    millisCounter++;
+
+    IRQ_PROF(IRQP_CODER,     coderTimerHandler());
+    IRQ_PROF(IRQP_LFO,       lfosHandler());
+    IRQ_PROF(IRQP_ADSR,      adsrHandler());
+    IRQ_PROF(IRQP_LFMSCOPE,  lfmScopeHandler());
+    IRQ_PROF(IRQP_AMPGLIDE,  ampGlideTick());        // every timer tick, whatever the polling interval
+    IRQ_PROF(IRQP_FILTGLIDE, filterGlideTick());
+    IRQ_PROF(IRQP_LEDS,      bb_leds_handler());
+
+#ifdef TEST_IRQ_PROF
+    { const uint32_t d=time_us_32()-tIrq0; IRQ_PROF_ADD(IRQP_TOTAL,d); irqProfCnt++; }
+#endif
     gpio_put(TST_PIN2,LOW);
 }
 
@@ -511,3 +541,4 @@ if(c2!=last_c2 || c3!=last_c3){
         gpio_put(LED,led&0x01);
     }
 }
+

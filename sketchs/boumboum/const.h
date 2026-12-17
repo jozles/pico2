@@ -9,7 +9,7 @@
 
 #define VERSION "v1.5b"
 
-//#define PROTO
+#define PROTO
 
 #define PI 3.14159265359
 
@@ -234,7 +234,7 @@ typedef enum {
 #define ADSR_MAX_TIME_CODERS (DUR_ECH_NB-1)       // valeur maxi saisie par les coders      
 #define ADSR_MAX_LEVEL_CODERS (MAX_16B_LINEAR_VALUE-1)
 #define ADSR_SCOPE_BUFFER_LEN TFT_W
-#define ADSR_START_TLEV 1      // trigger level of the start input: 0 -> positive (touch buttons, gates) and negative -> positive (lfos) both trigger
+#define ADSR_START_TLEV 1       // trigger level of the start input: 0 -> positive (touch buttons, gates) and negative -> positive (lfos) both trigger
 
 /* touch buttons */
 
@@ -246,9 +246,10 @@ typedef enum {
 /* lf mixers */
 
 #define MAX_LFM 4
-//#define MAX_LFM_INPUTS 3        // 0: gen ; 1,2 individual
+//#define MAX_LFM_INPUTS 3      // 0: gen ; 1,2 individual
 #define LFM_SCOPE_BUFFER_LEN TFT_W
 #define LFM_SAMPLE_PERIOD_MS 25 // ms
+#define LFM_MAX_DEPTH 4         // max nesting of setLfm through update_inputs
 
 /* led */
 
@@ -367,10 +368,14 @@ typedef enum {
 static_assert((SAMPLES_PER_BUFFER % 4) == 0, "the unrolled index loop writes 4 samples per pass"); 
 
 #define RC_TABLES_LEN RC_N_SAMPLES                      // ***** POWER OF 2 *****  nombre d'échantillons dans les 1/2 tables d'ondes
-#define RC_TABLES_NB RC_N_TABLES                        // nombre de tables RC (MAXCODER_RC possible values)
+#define RC_TABLES_NB RC_N_TABLES                        // nombre de tables RC (33, rc_33tables.h) ; nombre de crans du coder : voir MAXCODER_RC
 #define CODER_CR_OFFSET RC_TABLES_NB
-#define MAXCODER_RC ((RC_TABLES_NB-1)*2)                // DOIT ETRE PAIR (-31 0 +31 : 63 values 0-62 ) le nombre total de tables doit être impair pour le mirroring
+#define MAXCODER_RC ((RC_TABLES_NB-1)*2)                // 33 tables -> 64 rapports cycliques (crans 0 à 63, les crans 33 à 63 relisent les tables 31 à 1 à l'envers) ; le cran MAXCODER_RC (64) sonne comme le cran 0
+#define RC_MASK (MAXCODER_RC-1) // rapports cycliques 0..MAXCODER_RC-1 : la valeur est lue & RC_MASK
+#define RC_MID (MAXCODER_RC/2) // cran du milieu = dernière table (symétrique)
+#define RC_INPUT_SHIFT (15 - __builtin_ctz(MAXCODER_RC)) // décalage d'entrée : une entrée à pleine échelle fait un tour complet des rapports cycliques (9 pour 64)
 #define MINCODER_RC 0
+static_assert((MAXCODER_RC & RC_MASK) == 0, "fillVoiceBuffer_mono and lfosHandler read cycleR & 63");
 
 #define BASIC_WAVE_TABLE_LEN (RC_TABLES_LEN*2)          // ***** POWER OF 2 *****  nombre d'échantillons dans les tables d'ondes
 #define BASIC_WAVE_TABLE_POW 11                         // ***** POWER OF 2 *****  nombre d'échantillons dans les tables d'ondes
@@ -428,8 +433,17 @@ static_assert(((ECHO_BUF_LEN * 2) % 4) == 0, "the DMA clears bufEcho with 32-bit
 //#define TEST_CPLD                                               // soldering test of the PCB and the CPLD: test_cpld() (coder.cpp), in setup, never returns
 //#define TEST_CODERS                                             // coder test: test_coders(), log of the states read by the coder handler
 //#define CODER_LOG_LEN     256                                   // coder test: entries of the log (power of 2)
-//#define TEST_SYNTH_LEVEL                                        // general level test: test_synth_level(), touch button 5 starts every step
+//#define TEST_SYNTH_LEVEL                                        // general level test: test_synth_level(), touch button tb (7) starts every step
 //#define TEST_SEQ                                                // sequencer test: every second, the console shows what the clock input of SEQ0 receives (testSeqPrint, tests.cpp)
+//#define TEST_IRQ_PROF                                           // interrupt profile: mean and longest time of each handler of pwm_irq_handler (util.cpp), printed every IRQ_PROF_PRINT_MS (testIrqProfPrint, tests.cpp)
+#define IRQ_PROF_PRINT_MS 1000                                  // TEST_IRQ_PROF: interval between two console lines (ms)
+enum Irq_prof_ids { IRQP_CODER, IRQP_LFO, IRQP_ADSR, IRQP_LFMSCOPE, IRQP_AMPGLIDE, IRQP_FILTGLIDE, IRQP_LEDS, IRQP_TOTAL, IRQ_PROF_NB };
+#ifdef TEST_IRQ_PROF
+#define IRQ_PROF_ADD(id,d)  do{ irqProfSum[id]+=(d); if((d)>irqProfMax[id]){irqProfMax[id]=(d);} }while(0)
+#define IRQ_PROF(id,call)   do{ const uint32_t t0_=time_us_32(); call; const uint32_t d_=time_us_32()-t0_; IRQ_PROF_ADD(id,d_); }while(0)
+#else
+#define IRQ_PROF(id,call)   call
+#endif
 
 /* sequencer */
 

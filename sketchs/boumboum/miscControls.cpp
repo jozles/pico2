@@ -473,7 +473,7 @@ static volatile uint8_t lfmDepth=0;
 // compute only: from the stored coders and the stored values of the inputs
 void __not_in_flash_func(setLfm)(uint8_t lfm)
 {
-    if(++lfmDepth>4){lfmDepth=0;printf("setLfm recursion lfm:%u\n",lfm);return;}
+    if(++lfmDepth>LFM_MAX_DEPTH){lfmDepth--;printf("setLfm recursion lfm:%u\n",lfm);return;}
 
     // ---- general gain: base coder + attenuated input 0 ----
     lfmGenAttValue[lfm] =                                                   // lfmGen int32 ; lfmCoder uint16 ; input value int16 ; lfmCoderAtt uint16

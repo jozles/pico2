@@ -719,7 +719,7 @@ extern int16_t           genSynthLevel;
 extern volatile uint32_t synthLevelTimeSum, synthLevelTimeMax, synthLevelCalls;
 extern bool              i2s_running;
 
-#define SL_TEST_TB       5                                      // touch button of the steps
+#define SL_TEST_TB       tb                                     // touch button of the steps: the common test touch button (tb, 7)
 #define SL_TEST_VOICE    0
 #define SL_TEST_FREQ     440.0f                                 // Hz
 #define SL_TEST_WAVE_LEV (WAVE_LEVEL_STEPS-10)                  // sine level: about 10 dB below the top
@@ -1282,3 +1282,31 @@ void testVoice()
             }
 }
 */
+// ================= interrupt profile (TEST_IRQ_PROF) =====================
+// every IRQ_PROF_PRINT_MS: for each handler of pwm_irq_handler (util.cpp), mean and longest time in us since the previous line
+#ifdef TEST_IRQ_PROF
+extern volatile uint32_t irqProfMax[IRQ_PROF_NB];
+extern volatile uint32_t irqProfSum[IRQ_PROF_NB];
+extern volatile uint32_t irqProfCnt;
+
+static const char *const irqProfName[IRQ_PROF_NB]={"coder","lfo","adsr","lfmScope","ampGlide","filtGlide","leds","total"};
+
+void testIrqProfPrint()                                                     // main loop (seqPoll)
+{
+    static uint32_t last=0;
+    if((millisCounter-last)<IRQ_PROF_PRINT_MS){return;}
+    last=millisCounter;
+    uint32_t mx[IRQ_PROF_NB],sm[IRQ_PROF_NB];
+    const uint32_t irqState=save_and_disable_interrupts();                  // consistent copy: the interrupt cannot write during it
+    for(uint8_t i=0;i<IRQ_PROF_NB;i++){mx[i]=irqProfMax[i];sm[i]=irqProfSum[i];irqProfMax[i]=0;irqProfSum[i]=0;}
+    const uint32_t cnt=irqProfCnt;irqProfCnt=0;
+    restore_interrupts(irqState);
+    if(cnt==0){printf("irq prof: no interrupt\n");return;}
+    printf("irq prof (%lu irq, us mean/max):",(unsigned long)cnt);
+    for(uint8_t i=0;i<IRQ_PROF_NB;i++){
+        const uint32_t m10=(sm[i]*10)/cnt;                                  // mean in tenths of us
+        printf(" %s %lu.%lu/%lu",irqProfName[i],(unsigned long)(m10/10),(unsigned long)(m10%10),(unsigned long)mx[i]);
+    }
+    printf("\n");
+}
+#endif  // TEST_IRQ_PROF

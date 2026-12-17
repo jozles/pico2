@@ -77,6 +77,10 @@ static int32_t  glideS2[MAX_VOICES][BASIC_WAVES_NB+1];        // Q16, second pol
 static int16_t  glideBase[MAX_VOICES][BASIC_WAVES_NB+1];      // smoothed level used by setVoiceAmpl()
 static bool     glideEnabled=false;
 static uint16_t glideTicks=0;
+#define GLIDE_HALF_Q16  (1<<15)                               // half a level unit in Q16: rounding, and end of the glide
+static int32_t  glideTgt[MAX_VOICES][BASIC_WAVES_NB+1];       // Q16, level given by the coder: computed once, when the coder changes
+static uint8_t  glideActive[MAX_VOICES];                      // bit item set: this level is still gliding
+static_assert(BASIC_WAVES_NB+1<=8,"glideActive holds one bit per item in a uint8_t");
 
 uint16_t voiceAmplCoder(const Voice* v,uint8_t item){                                   // coder of a wave (item 0..5) or of the voice gain (item 6)
     return (item==BASIC_WAVES_NB)?(uint16_t)v->coderGenAmpl:(uint16_t)v->coderWaveAmpl[item];
@@ -149,11 +153,16 @@ void __not_in_flash_func(setVoiceAmplCoders)(Voice* v,uint8_t item,uint16_t code
         v->coderWaveAmpl[item]=coder;
         v->coderWaveAmplAtt[item]=coderAtt;
     }
+    
+    if(glideEnabled){                                                                   // new target: computed once here, the glide moves towards it
+        glideTgt[v-voices][item]=levelOf(v,item)<<16;
+        glideActive[v-voices]|=(uint8_t)(1u<<item);
+    }
     setVoiceAmpl(v,item);
     restore_interrupts(irq);
 }
 
-static void __not_in_flash_func(glideStep)(){                                           // one millisecond of glide
+/*static void __not_in_flash_func(glideStep)(){                                           // one millisecond of glide
     if(!glideEnabled){
         if(++glideTicks>=GLIDE_START_MS){                                               // end of the start-up: the glide starts from the current coder levels
             for(uint8_t v=0;v<MAX_VOICES;v++){
@@ -182,6 +191,48 @@ static void __not_in_flash_func(glideStep)(){                                   
                 setVoiceAmpl(&voices[v],item);                                          // new target with the new base level
             }
         }
+    }
+}*/
+static void __not_in_flash_func(glideStep)(){                                           // one millisecond of glide: only the levels still moving
+    if(!glideEnabled){
+        if(++glideTicks>=GLIDE_START_MS){                                               // end of the start-up: the glide starts from the current coder levels
+            for(uint8_t v=0;v<MAX_VOICES;v++){
+                for(uint8_t item=0;item<=BASIC_WAVES_NB;item++){
+                    const int32_t lev=levelOf(&voices[v],item);
+                    glideS1[v][item]=glideS2[v][item]=glideTgt[v][item]=lev<<16;
+                    glideBase[v][item]=(int16_t)lev;
+                }
+                glideActive[v]=0;
+            }
+            glideEnabled=true;
+        }
+        return;
+    }
+    for(uint8_t v=0;v<MAX_VOICES;v++){
+        uint8_t act=glideActive[v];
+        if(act==0){continue;}                                                           // nothing moves on this voice
+        for(uint8_t item=0;item<=BASIC_WAVES_NB;item++){
+            if((act&(1u<<item))==0){continue;}
+            const int32_t tgt=glideTgt[v][item];
+            int32_t s1=glideS1[v][item];
+            int32_t s2=glideS2[v][item];
+            s1+=(int32_t)(((int64_t)(tgt-s1)*GLIDE_K)>>16);
+            s2+=(int32_t)(((int64_t)(s1-s2)*GLIDE_K)>>16);
+            const int32_t d1=tgt-s1;
+            const int32_t d2=tgt-s2;
+            if(d1<GLIDE_HALF_Q16 && d1>-GLIDE_HALF_Q16 && d2<GLIDE_HALF_Q16 && d2>-GLIDE_HALF_Q16){    // arrived: both poles round to the target
+                s1=s2=tgt;
+                act&=(uint8_t)~(1u<<item);
+            }
+            glideS1[v][item]=s1;
+            glideS2[v][item]=s2;
+            const int16_t b=(int16_t)((s2+GLIDE_HALF_Q16)>>16);                         // rounded to the nearest integer
+            if(b!=glideBase[v][item]){
+                glideBase[v][item]=b;
+                setVoiceAmpl(&voices[v],item);                                          // new target with the new base level
+            }
+        }
+        glideActive[v]=act;
     }
 }
 
