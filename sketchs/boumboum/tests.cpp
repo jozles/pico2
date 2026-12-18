@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
+#include <math.h>
 #include <unistd.h>
 #include "pico/stdlib.h"
 #include "pico/time.h"
@@ -24,6 +26,7 @@
 #include "input_tables_management.h"
 #include "sound_level_management.h"
 #include "miscControls.h"
+#include "adsr.h"
 #include "sequencer.h"
 
 extern struct Voice voices[];
@@ -146,11 +149,11 @@ void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,int8_t cr,int16_t
 }
 
 void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint8_t coderAmp,uint8_t  coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave){
-    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,wave,coderAmp, coderAmpAtt,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,0,0,0,0);   
+    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,wave,coderAmp, coderAmpAtt,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);   
 }
 
 void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,int8_t cr,int16_t crAtt){
-    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,0,0,0,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,0,0,0,0);
+    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,0,0,0,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);
 }    
 
 void lfoSetup(uint8_t lfo,float freq,uint8_t fAtt,uint8_t rc,uint8_t rcAtt)
@@ -205,6 +208,7 @@ static bool testStep(uint32_t timeoutMs)                                    // t
 // so the layout (input-major or lfm-major) is never assumed here.
 static inline int16_t lfmInId(uint8_t lfm,uint8_t inp){return lfm_ctl_input_id[inp][lfm];}
 static inline int16_t lfmOutId(uint8_t lfm){return lfm_ctl_output_id[LMUXO][lfm];}
+static inline int16_t lfmLevOutId(uint8_t lfm){return lfm_ctl_output_id[LMUXL][lfm];}    // level output: the gain multiplies amplitudes
 
 void sound3(uint8_t voice,uint8_t vwave,uint16_t coderFreq,uint8_t coderAttF,uint8_t coderAmp,uint8_t coderAmpAtt,
         uint8_t coderCr,uint8_t crAtt,
@@ -214,6 +218,9 @@ void sound3(uint8_t voice,uint8_t vwave,uint16_t coderFreq,uint8_t coderAttF,uin
         int8_t voiceFreqLfo,uint16_t freqLfoFreq
     )
 {
+    const uint16_t ampLfoLfmCoder=141;      // LFM input of the tremolo LFO: base (level position ampLfoLfmCoder << CODER_BASE_SHIFT)
+    const uint16_t ampLfoLfmAtt=8;          // and attenuator (tremolo of about 5.4 dB): the 1.5b levels within 0.3 dB (simulations/lfm_out_lev_sim.cpp)
+
     // config voice
     vsetup(voice,coderFreq,coderAttF,coderAmp,coderAmpAtt,coderCr,crAtt,vwave);
 
@@ -238,17 +245,17 @@ void sound3(uint8_t voice,uint8_t vwave,uint16_t coderFreq,uint8_t coderAttF,uin
     }
 
     if(lfm>=0){
-        // connect lfm0 to voice:wave amp input
-        obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VSPW+vwave,lfmOutId(lfm));
+        // connect the level output of lfm0 to voice:wave amp input (ADSR x tremolo on the amplitudes, as a VCA)
+        obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VSPW+vwave,lfmLevOutId(lfm));
         // connect adsr to lfm0:0 genAmp input
         uint8_t adsrLfmInput=0;
-        setLfmCoders(lfm,adsrLfmInput,lfmCoder[adsrLfmInput][lfm],70);
+        setLfmCoders(lfm,adsrLfmInput,lfmCoder[adsrLfmInput][lfm],MAX_ATT_CODER_VAL);    // plan 54: 70 -> MAX_ATT_CODER_VAL (256): the ADSR position goes through whole
         obj_connect(lfmInId(lfm,adsrLfmInput),objects_first_output_id[ADSR_____]+adsr*ADSR_OUTPUTS_NB+ADSR_SHAPE);
         if(voiceAmpLfo>=0){
             // connect lfo amp to lfm0:1
             obj_connect(lfmInId(lfm,voiceAmpLfoLfmInput),objects_first_output_id[LFO______]+voiceAmpLfo*LFO_OUTPUTS_NB+LSIN);
             // config lfo modulation
-            setLfmCoders(lfm,voiceAmpLfoLfmInput,255,120);
+            setLfmCoders(lfm,voiceAmpLfoLfmInput,ampLfoLfmCoder,ampLfoLfmAtt);  // level output: the tremolo keeps its depth in dB along the envelope
         }
 
         if(lfm1>=0){
@@ -320,7 +327,7 @@ void oldTest()
         uint16_t coderFil=calcCoderFreq(220.0f);           
         uint8_t  coderAttF=125;
         uint8_t  coderAmp=5;
-        uint8_t  coderAttAmp=48;         
+        uint8_t  coderAttAmp=179;                   // plan 54: 48 -> 179 (the ADSR sends a position, rcCurvePos): same peak, -14.5 dB
         int8_t   cr=10;
         uint8_t  crAtt=64;
         uint8_t  freqLfo=0;
@@ -396,7 +403,7 @@ void oldTest()
         setVoiceFilter(&voices[1],calcCoderFreq(freq),100,150,0,255); 
         obj_connect(objects_first_input_id[VOICE____]+1*VOICES_INPUTS_NB+VFIL,objects_first_output_id[LFO______]+filtLfo*LFO_OUTPUTS_NB+LTRI);
 #endif        
-        voiceConfig(v,WSIN,calcCoderFreq(freq),v_f_att,freqLfo,coderLfo5Hz,0,5,adsr,adsrLfo,coderLfo8sec,1,0); //1740 3392 1200
+        voiceConfig(v,WSIN,calcCoderFreq(freq),v_f_att,freqLfo,coderLfo5Hz,0,138,adsr,adsrLfo,coderLfo8sec,1,0); // plan 54: level attenuator 5 -> 138 (rcCurvePos): same peak, -34.2 dB
         //voiceConfig(v,WSIN,calcCoderFreq(350.0f),7,1,3392,0,30,adsr,3,calcLfoCoderFreq(0.12),1,0);   //calcLfoCoderFreq(5.5)
 
         asetup(adsr,96,60,11,90);
@@ -405,7 +412,7 @@ void oldTest()
         setLfosFrequency(filtLfo);
         setLfosCycleRCoders(filtLfo,0,0);     //MAXCODER_RC/2,0);
 
-        setVoiceAmplCoders(&voices[v],5,30,0);
+        setVoiceAmplCoders(&voices[v],5,32,0);                     // plan 54: coder 30 -> 32, same level as before (-36.8 dB)
 
         // séquenceur
 #ifdef SEQ_MODULATION
@@ -432,7 +439,7 @@ void oldTest()
         //      lfo5->mux1inp1 coder[1][1]=32563
         //      mux1->mux0inp1
         uint8_t adsr=2;
-        sound3(2,WSIN,calcCoderFreq(880.0f),70,0,30,1,0,adsr,0,0,1,1,1,2,5,coderLfo5_5Hz,5,coderLfo5_5Hz);    //calcLfoCoderFreq(5.5),5,calcLfoCoderFreq(5.5));
+        sound3(2,WSIN,calcCoderFreq(880.0f),70,0,MAX_CODER_VAL,1,0,adsr,0,0,1,1,1,2,5,coderLfo5_5Hz,5,coderLfo5_5Hz);    // level output of LFM 0: input attenuator wide open (uint8_t: MAX_CODER_VAL), the level is set in the LFM (peak -29.9 dB)
         asetup(adsr,127,32,16,127);
     }
 
@@ -506,7 +513,7 @@ void oldTest()
         obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VSPW,objects_first_output_id[ADSR_____]+adsr*ADSR_OUTPUTS_NB+ADSR_SHAPE); // adsr -> sine level
 
         // niveau de sinus de la voix & niveau de l'entrée (adsr piloté par séquencer)
-        setVoiceAmplCoders(&voices[voice],WSIN,0,3);   
+        setVoiceAmplCoders(&voices[voice],WSIN,0,125);              // plan 54: level attenuator 3 -> 125 (rcCurvePos): same peak, -38.6 dB
     }        
     printf("========================================\n");
 
@@ -689,7 +696,7 @@ void test_reverb()
     const uint16_t coderF = calcCoderFreq(REVB_TEST_FREQ);
 
     // the voice: wave level 0 + ADSR through the attenuator, filter wide open, gain coder 1, no echo
-    vsetup(v, coderF, 0, 0, REVB_TEST_ATT, 0, 0, REVB_TEST_WAVE, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, 1, 0, 0, 0, WAVE_LEVEL_STEPS - 1, 0);
+    vsetup(v, coderF, 0, 0, REVB_TEST_ATT, 0, 0, REVB_TEST_WAVE, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, LEVEL_STEPS - 1, 0, 0, 0, WAVE_LEVEL_STEPS - 1, 0);
     revbTestWave = REVB_TEST_WAVE;
     obj_connect(objects_first_input_id[VOICE____] + v * VOICES_INPUTS_NB + VSPW + REVB_TEST_WAVE,
                 objects_first_output_id[ADSR_____] + REVB_TEST_ADSR * ADSR_OUTPUTS_NB + ADSR_SHAPE);
@@ -715,7 +722,7 @@ void test_reverb()
 
 extern uint16_t          genSynthLevelCoder;
 extern uint16_t          genSynthLevelAttCoder;
-extern int16_t           genSynthLevel;
+extern int32_t           genSynthLevel;
 extern volatile uint32_t synthLevelTimeSum, synthLevelTimeMax, synthLevelCalls;
 extern bool              i2s_running;
 
@@ -724,20 +731,21 @@ extern bool              i2s_running;
 #define SL_TEST_FREQ     440.0f                                 // Hz
 #define SL_TEST_WAVE_LEV (WAVE_LEVEL_STEPS-10)                  // sine level: about 10 dB below the top
 #define SL_TEST_HOLD_MS  500                                    // time measured after a setting
-#define SL_SWEEP_STEP_MS 4                                      // sweep: one coder step every 4 ms (about 1 s from 0 to 255)
+#define SL_SWEEP_STEP_MS 16                                     // sweep: one coder step every 16 ms (about 1 s from 0 to LEVEL_STEPS-1)
 
 struct SlTestStep {
     const char* text;
-    int16_t     coder;                                          // value of the general level coder ; -1: sweep 0 -> 255 -> 0
+    int16_t     coder;                                          // value of the general level coder ; -1: sweep 0 -> LEVEL_STEPS-1 -> 0
 };
 
 static const SlTestStep slTestSteps[] = {
-    { "coder 255: the level used until now (0x7f80)",            255 },
-    { "coder 128: -6 dB",                                         128 },
-    { "coder 64: -12 dB",                                          64 },
-    { "coder 0: silence",                                           0 },
-    { "sweep 0 -> 255 -> 0 (about 2 s): listen for clicks",       -1 },
-    { "coder 255",                                                255 },
+    { "coder 63: unity gain (0 dB)",                              LEVEL_STEPS-1 },
+    { "coder 56: -6.5 dB",                                        LEVEL_STEPS-8 },
+    { "coder 48: -15.7 dB",                                       LEVEL_STEPS-16 },
+    { "coder 1: -69 dB, the lowest audible step",                 1 },
+    { "coder 0: silence",                                         0 },
+    { "sweep 0 -> 63 -> 0 (about 2 s): listen for clicks",        -1 },
+    { "coder 63",                                                 LEVEL_STEPS-1 },
 };
 
 static void slTestWait(uint32_t ms)                             // waits while the audio keeps running
@@ -749,8 +757,9 @@ static void slTestWait(uint32_t ms)                             // waits while t
 static void slTestReport()                                      // level and time of the level loop since the last report
 {
     const uint32_t n = synthLevelCalls;
-    printf("   coder %u, level %d (0x%04x) ; level loop: mean %lu us, max %lu us over %lu buffers\n",
-           genSynthLevelCoder, genSynthLevel, (unsigned)genSynthLevel,
+    const int32_t dbx100 = (genSynthLevel > 0) ? (int32_t)lroundf(2000.0f * log10f((float)genSynthLevel / (float)LEVEL_UNITY_Q16)) : -99900;   // dB x 100 (no float printf)
+    printf("   coder %u, level %ld (Q16), %s%ld.%02ld dB ; level loop: mean %lu us, max %lu us over %lu buffers\n",
+           genSynthLevelCoder, (long)genSynthLevel, (dbx100 < 0) ? "-" : "", (long)(labs(dbx100) / 100), (long)(labs(dbx100) % 100),
            (unsigned long)(n ? synthLevelTimeSum / n : 0), (unsigned long)synthLevelTimeMax, (unsigned long)n);
     synthLevelTimeSum = 0; synthLevelTimeMax = 0; synthLevelCalls = 0;  // written by fillVoiceBuffer, in the main loop as here: no masking needed
 }
@@ -762,8 +771,10 @@ void test_synth_level()
 
     if (!i2s_running) { i2s_start(true); muteLedUpdate(); }    // testSetup runs before i2s_start(true) in main: without it, no buffer is played
 
-    // the voice: a sine, filter wide open, gain coder 1, no echo, no reverb
-    vsetup(v, calcCoderFreq(SL_TEST_FREQ), 0, 0, 0, WSIN, SL_TEST_WAVE_LEV, 0, 0, 0, 0, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, 1, 0, 0, 0, 0, 0);
+    showLevelLaws();                                            // plan 54: dB of every step of the laws LAW_VOL and LAW_FX
+
+    // the voice: a sine, filter wide open, unity gain, no echo, no reverb
+    vsetup(v, calcCoderFreq(SL_TEST_FREQ), 0, 0, 0, WSIN, SL_TEST_WAVE_LEV, 0, 0, 0, 0, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, LEVEL_STEPS-1, 0, 0, 0, 0, 0);
     const uint16_t coderStart = genSynthLevelCoder;             // set back at the end of the test
 
     const uint8_t nb = sizeof(slTestSteps) / sizeof(slTestSteps[0]);
@@ -777,8 +788,8 @@ void test_synth_level()
                 slTestWait(SL_TEST_HOLD_MS);
             }
             else {
-                for (int16_t c = 0; c <= MAX_CODER_VAL; c++)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
-                for (int16_t c = MAX_CODER_VAL; c >= 0; c--)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
+                for (int16_t c = 0; c <= LEVEL_STEPS-1; c++)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
+                for (int16_t c = LEVEL_STEPS-1; c >= 0; c--)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
             }
             slTestReport();                                     // level and time after the step
         }
@@ -807,7 +818,7 @@ void test_ping_init()
         asetup(adsr,1,84,0,0,0);    //void asetup(uint8_t adsr,uint8_t att,uint8_t dec, uint8_t sus,uint8_t rel, uint8_t lev)
         //vsetup(v,coderf,0,0,120,0,0,WSIN,coderf+INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,63,0,0,0);
         //setEchoCoder(0,100,0,50,0,63,0);setRevbCoder(0,0,0,0,0,0,0);
-        vsetup(v,coderf,0,0,120,0,0,w,coderf+2*INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,0,0,0,0);    // void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint16_t coderAmp,uint16_t coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave,int16_t filterFr,int16_t filterFrAtt,int16_t filterLevAtt,int16_t filterRes,int16_t filterResAtt,uint8_t cga,uint16_t cgaa,uint8_t echo,uint8_t echoAtt,uint8_t revb,uint8_t revbAtt)
+        vsetup(v,coderf,0,0,120,0,0,w,coderf+2*INCRNB,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);    // void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint16_t coderAmp,uint16_t coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave,int16_t filterFr,int16_t filterFrAtt,int16_t filterLevAtt,int16_t filterRes,int16_t filterResAtt,uint8_t cga,uint16_t cgaa,uint8_t echo,uint8_t echoAtt,uint8_t revb,uint8_t revbAtt)
         //setRevbCoder(0,100,0,63,0,63,0);setEchoCoder(0,0,0,0,0,0,0);
 }
 #endif // TEST_PING
@@ -830,9 +841,9 @@ void test_A()       // son "a"
     uint8_t b=2;
 
 
-    vsetup(v0,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
-    vsetup(v1,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
-    vsetup(v2,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
+    vsetup(v0,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);
+    vsetup(v1,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);
+    vsetup(v2,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);
 
     setVoiceFilter(&voices[v0],calcCoderFreq(f0),0,64,200,0);
     setVoiceFilter(&voices[v1],calcCoderFreq(f1),0,32,200,0);
@@ -1228,7 +1239,7 @@ void testVoiceInit(uint8_t vv,uint8_t w)
         for(uint8_t w=0;w<BASIC_WAVES_NB;w++){coderWAA[w]=0;}
         coderWAA[wave]=0;
 
-        coderGA=1;
+        coderGA=LEVEL_STEPS-1;
         coderGAA=0;
         
         vsetup(voice,coderF,coderFAtt,coderWA[wave],coderWAA[wave],cr,crAtt,wave,coderFilterF,coderFilterFAtt,coderFilterLevAtt,coderFilterRes,coderFilterResAtt,coderGA,coderGAA,63,0,0,0); 
@@ -1288,6 +1299,8 @@ void testVoice()
 extern volatile uint32_t irqProfMax[IRQ_PROF_NB];
 extern volatile uint32_t irqProfSum[IRQ_PROF_NB];
 extern volatile uint32_t irqProfCnt;
+extern volatile uint32_t adsrProfMax, adsrProfLevelUs;                 // miscControls.cpp
+extern volatile uint8_t  adsrProfAdsr, adsrProfStage, adsrProfFlags;
 
 static const char *const irqProfName[IRQ_PROF_NB]={"coder","lfo","adsr","lfmScope","ampGlide","filtGlide","leds","total"};
 
@@ -1300,6 +1313,9 @@ void testIrqProfPrint()                                                     // m
     const uint32_t irqState=save_and_disable_interrupts();                  // consistent copy: the interrupt cannot write during it
     for(uint8_t i=0;i<IRQ_PROF_NB;i++){mx[i]=irqProfMax[i];sm[i]=irqProfSum[i];irqProfMax[i]=0;irqProfSum[i]=0;}
     const uint32_t cnt=irqProfCnt;irqProfCnt=0;
+    const uint32_t aMax=adsrProfMax, aLev=adsrProfLevelUs;                     // slowest pass of one envelope (adsrHandler, miscControls.cpp)
+    const uint8_t  aNum=adsrProfAdsr, aStage=adsrProfStage, aFlags=adsrProfFlags;
+    adsrProfMax=0;
     restore_interrupts(irqState);
     if(cnt==0){printf("irq prof: no interrupt\n");return;}
     printf("irq prof (%lu irq, us mean/max):",(unsigned long)cnt);
@@ -1307,6 +1323,7 @@ void testIrqProfPrint()                                                     // m
         const uint32_t m10=(sm[i]*10)/cnt;                                  // mean in tenths of us
         printf(" %s %lu.%lu/%lu",irqProfName[i],(unsigned long)(m10/10),(unsigned long)(m10%10),(unsigned long)mx[i]);
     }
-    printf("\n");
+    printf("\n   slowest adsr pass: adsr %u, stage %u (0 off 1 att 2 dec 3 sus 4 rel), flags 0x%x (1 led 2 level 4 gate 8 scope), %lu us, level update %lu us\n",
+           aNum,aStage,aFlags,(unsigned long)aMax,(unsigned long)aLev);
 }
-#endif  // TEST_IRQ_PROF
+#endif  // TEST_IRQ_PROF

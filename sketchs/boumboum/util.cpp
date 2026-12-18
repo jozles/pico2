@@ -27,6 +27,7 @@
 #include "input_tables_management.h"
 #include "sound_level_management.h"
 #include "miscControls.h"
+#include "adsr.h"
 #include "sequencer.h"
 
 #ifdef ST7789
@@ -378,7 +379,7 @@ void setup(){
     sound_tables_init();
 
     float fr0=440;                  // initial frequency of every voice
-    uint8_t cga=1;                  // initial gain for genAmpl
+    uint8_t cga=LEVEL_STEPS-1;      // initial gain coder of every voice: unity gain
     voicesInit(voices,fr0,cga);     // every waveAmpl = 0 ; every voice's genAmpl = cga
 
     // ****** lfos ******
@@ -406,7 +407,7 @@ void setup(){
     i2sSetup(_i2s_pio,PICO_AUDIO_I2S_DATA_PIN,i2s_dma_buffers);     // start i2s engine
 
     setVoiceAmplCoders(&voices[0],WSIN,WAVE_LEVEL_STEPS-1,0);
-    printf("demo sinus f:%f rc:%i ampl:%d\n",fr0,cga,voices[0].basicWaveAmpl[WSIN]);delay_ms(100);      
+    printf("demo sinus f:%f rc:%i ampl:%ld\n",fr0,cga,(long)voices[0].basicWaveAmpl[WSIN]);delay_ms(100);      
     
     // tous les genAmpl sont à cga ; toutes les wavesAmpl à 0 sauf voices[0] sinus
     fillVoices();                   // après i2sSetup avant scope de démo ; i2S non démarré 
@@ -428,7 +429,7 @@ void setup(){
     scope(i2s_buf0,voices[0].frequency,14,true,true,0,0,0,0,0);     // scope mode_data
 
     // après démo mute voices[0] sinus
-    setVoiceAmplCoders(&voices[0],WSIN,cga,0);
+    setVoiceAmplCoders(&voices[0],WSIN,0,0);
 
     printf("waiting emergency tb to continue\n");
     // gpio_irq_set = false;            // wait for the touch button to start

@@ -7,42 +7,20 @@
 #include "miscControls.h"
 #include "input_tables_management.h"
 #include "frequences.h"
-#include "leds.h"
+#include "sound_level_management.h"
 #include "hardware/sync.h"
 #include "hardware/dma.h"
 #include <math.h>
 
+// clear of n 32-bit words in RAM, called by echoProcess and revbProcess (fillVoices)
+// memset is in flash: the volatile pointer keeps the compiler from turning this loop into a call to memset
+static void __not_in_flash_func(ramClear32)(int32_t* p,uint32_t n)
+{
+    volatile int32_t* w=p;
+    for(uint32_t i=0;i<n;i++){w[i]=0;}
+}
 
-/* ****** adsr ****** */
 
-uint16_t adsrCoderAtt[MAX_ADSR];
-uint16_t adsrCoderDec[MAX_ADSR];
-uint16_t adsrCoderSus[MAX_ADSR];
-uint16_t adsrCoderRel[MAX_ADSR];
-uint16_t adsrCoderLev[MAX_ADSR];
-uint16_t adsrCoderAttAtt[MAX_ADSR];
-uint16_t adsrCoderDecAtt[MAX_ADSR];
-uint16_t adsrCoderSusAtt[MAX_ADSR];
-uint16_t adsrCoderRelAtt[MAX_ADSR];
-uint16_t adsrCoderLevAtt[MAX_ADSR];
-uint8_t  adsrLev[MAX_ADSR];                                 // effective sustain level index (coder + modulation), 0..ADSR_MAX_LEVEL_CODERS
-uint8_t  adsrStatus[MAX_ADSR];
-uint32_t adsrDurAtt[MAX_ADSR];
-uint32_t adsrDurDec[MAX_ADSR];
-uint32_t adsrDurSus[MAX_ADSR];
-uint32_t adsrDurRel[MAX_ADSR];
-uint32_t adsrCurrEch[MAX_ADSR];
-uint8_t  adsrLeds[MAX_ADSR];
-bool     adsrLedsMask[MAX_ADSR];
-int16_t  adsr_ctl_input_id[MAX_ADSR][ADSR_INPUTS_NB];
-int16_t  adsr_ctl_output_id[MAX_ADSR][ADSR_OUTPUTS_NB];
-
-int32_t  adsrScopeBufReal[MAX_ADSR*ADSR_SCOPE_BUFFER_LEN];  // real values
-uint16_t adsrScopeBufPtr[MAX_ADSR];
-bool     adsrScopeDisp[MAX_ADSR];
-
-uint32_t    adsrTime=0;
-uint32_t    adsrTimingInterval=1000/ADSR_SAMPLE_RATE;
 
 
 
@@ -118,38 +96,12 @@ volatile bool revbBusUsed[MAX_REV];                             // set by fillVo
 
 extern volatile uint32_t millisCounter;
 extern bool             setupComplete;
-extern uint16_t         amplLevel[];
 extern int16_t          ctl_input_val[TOTAL_INPUTS_ID_REAL];
 extern int16_t          ctl_output_id_chain[];
 //extern uint16_t         waveLevel[];
 extern const uint32_t   yTableQ16[];
 extern Voice            voices[MAX_VOICES];
 
-/* ********* adsr ********* */
-
-void adsrInit()                     // (id ptrs dans inits_objects_inputs/outputs)
-{
-    printf("%u adsr init\n",MAX_ADSR);
-    for(uint8_t a=0;a<MAX_ADSR;a++){
-
-        setAdsrDurCoders(a,ADSR_ATT,6,FULL_ATTENUATION_VALUE);
-        setAdsrDurCoders(a,ADSR_DEC,28,FULL_ATTENUATION_VALUE);
-        setAdsrDurCoders(a,ADSR_SUS,12,FULL_ATTENUATION_VALUE);
-        setAdsrDurCoders(a,ADSR_REL,96,FULL_ATTENUATION_VALUE);
-        setAdsrLevCoders(a,ADSR_MAX_LEVEL_CODERS,FULL_ATTENUATION_VALUE);
-        adsrLeds[a]=WSLEDOFF|ADSR_WS_COL;
-        adsrLedsMask[a]=true;
-        adsrStatus[a]=ADSR_OFF;
-        adsrCurrEch[a]=0;
-        adsrScopeBufPtr[a]=0;
-
-    }
-    setWsLeds(adsrLeds,ADSR_FIRST_LED,ADSR_WS_2SHOW,adsrLedsMask);
-}
-
-#define ONE_Q16     65536
-#define RC_SAMPLES_NB  2048
-#define P16 (1<<16) 
 
 extern const uint32_t yTableQ16[DUR_ECH_NB] = {
 //1,2,3,4,5,7,8,10,11,13,15,18,21,24,27,31,35,39,44,49,55,62,69,76,84,93,103,114,125,137,151,165,181,197,215,235,256,278,302,328,356,
@@ -163,238 +115,6 @@ extern const uint32_t yTableQ16[DUR_ECH_NB] = {
 2217,2313,2412,2515,2622,2734,2849,2969,3093,3222,3356,3495,3638,3788,3942,4103,4269,4441,4620,4804,4996,5195,5400,5613,5834,6062,6298,6543
 };
 
-uint32_t stepTableQ16[DUR_ECH_NB];      // coefficient RC par durée (Q16)
-// courbe RC, 0 à ~65532 (échelle interne ; conversion vers l'échelle int16 faite une seule fois après le switch de adsrHandler)
-uint16_t rcCurve[RC_SAMPLES_NB];        
-const uint32_t stepMinQ16 = 32768;                    // 0.5 en Q16
-const uint32_t stepMaxQ16 = (RC_SAMPLES_NB << 16);    // RC_SAMPLES_NB en Q16
-
-void fillDur(void)
-{
-    // stepTableQ16 : transfo des DUR_ECH_NB valeurs linéaires en courbe +-log pour ergonomie coder
-    // production yTableQ16 voir tableau excel
-    for (uint32_t d = 0; d < DUR_ECH_NB; d++) {
-        uint32_t y = yTableQ16[d];
-        if (y == 0) y = 1;
-
-        // step en Q16 = (RC_SAMPLES_NB / y) en Q0
-        // donc stepQ16 = (RC_SAMPLES_NB << 16) / y
-        stepTableQ16[d] = ((uint32_t)RC_SAMPLES_NB << 16) / y;
-        //printf("%u %u\n",d,stepTableQ16[d]);
-    }  
-
-
-// rcCurve : approximation tension condensateur RC
-    
-// formule générale pour obtenir la table 
-//  1) kQ16 détermine le creux
-//  k = 1-(1-taux)^(1/RC_SAMPLES_NB)
-//  kQ16 = arrondi (k*65536)
-//  ex: taux = 0.9 ; RC_SAMPLES_NB = 2048
-//  k = 1-0.1^(1/2048) = 0.0011237
-//  kQ16 = 73.64 soit 74
-//  ex: taux = 0.91 ; RC_SAMPLES_NB = 2048
-//  k = 1-0.09^(1/2048) = 0.001175
-//  kQ16 = 77
-//  ex: taux = 0.93 ; RC_SAMPLES_NB = 2048
-//  k = 1-0.07^(1/2048) = 0.001297
-//  kQ16 = 85
-//  2) ONE_Q16_XX le taux de la courbe parcouru 
-//  ONE_Q16=65536 ; ONE_Q16_xx = ONE_Q16 / taux
-//  ex: taux = 0.9 ; ONE_Q16_09 = 65536 / 0.9 = 72817
-//  ex: taux = 0.91 ; ONE_Q16_091 = 65536 / 0.91 = 72017 ajusté à 72440
-//  ex: taux = 0.93 ; ONE_Q16_093 = 65536 / 0.93 = 70469 ajusté à 70858
-//  la valeur finale peut être ajustée pour que le dernier step amène aussi près que possible de 65536 (voir tableau excel)
- 
-    #define ONE_Q16_90  72440 // 65536 / 0.905 ; 65536 * 1/0.90   
-    #define ONE_Q16_93  70858
-    #define ONE_Q16_RC ONE_Q16_93
-    #define KQ16_90 77   // Pour coeff =0.90 et 2048 samples : 𝑘 = 1-0,091/2048≈0,0011756 𝑘𝑄16≈0,0011756*65536≈77
-    #define KQ16_93 85
-    #define KQ16 KQ16_93
-
-    uint32_t yQ16 = 0;    
-
-    for (int i = 0; i < RC_SAMPLES_NB; i++)
-    {
-        uint32_t diff = ONE_Q16_RC - yQ16;
-        uint32_t dy   = (uint32_t)(((uint64_t)diff * KQ16) >> 16);
-        yQ16 += dy;
-        if (yQ16 > ONE_Q16_RC) yQ16 = ONE_Q16_RC;
-
-        uint32_t v = (uint32_t)(((uint64_t)yQ16 * 65535) >> 16);
-        if(v > 65535){system_error("overflow rcCurve", v);}
-        rcCurve[i] = (uint16_t)v;
-        //printf("%i %u\n",i,rcCurve[i]);
-    }
-}
-
-// shift applied to the 16-bit input value before it is added to the coder (the input is then attenuated by coderXxxAtt/256):
-// 15 - log2(number of steps of the target scale): 8 sweeps the whole range of the durations (128 steps) with a full-scale input and a full attenuator, 9 sweeps half of it
-#define ADSR_ATT_SHIFT  8       // durations: 128 steps, a full-scale input sweeps the whole range (same rule as the echo and the reverb)
-#define ADSR_DEC_SHIFT  8
-#define ADSR_SUS_SHIFT  8
-#define ADSR_REL_SHIFT  8
-#define ADSR_LEV_SHIFT  10      // level: 32 steps (the old shift of 3 was far too large for this scale)
-
-// compute: the duration of a stage (step of the reading of the rc curve), from the stored coders and the stored value of its input
-void __not_in_flash_func(setAdsrDur)(uint8_t adsr,uint8_t adsrStage)
-{
-    uint32_t* vv;
-    int32_t   coder,att;
-    int16_t   id;
-    uint8_t   shift;
-
-    switch(adsrStage){
-        case ADSR_ATT:vv=&adsrDurAtt[adsr];id=adsr_ctl_input_id[adsr][ATTK];coder=adsrCoderAtt[adsr];att=adsrCoderAttAtt[adsr];shift=ADSR_ATT_SHIFT;break;
-        case ADSR_DEC:vv=&adsrDurDec[adsr];id=adsr_ctl_input_id[adsr][DECA];coder=adsrCoderDec[adsr];att=adsrCoderDecAtt[adsr];shift=ADSR_DEC_SHIFT;break;
-        case ADSR_SUS:vv=&adsrDurSus[adsr];id=adsr_ctl_input_id[adsr][SUST];coder=adsrCoderSus[adsr];att=adsrCoderSusAtt[adsr];shift=ADSR_SUS_SHIFT;break;
-        case ADSR_REL:vv=&adsrDurRel[adsr];id=adsr_ctl_input_id[adsr][RELE];coder=adsrCoderRel[adsr];att=adsrCoderRelAtt[adsr];shift=ADSR_REL_SHIFT;break;
-        default:return;
-    }
-    *vv=stepTableQ16[ctlCombine(coder,att,ctl_input_val[id],shift,0,DUR_ECH_NB-1)];
-}
-
-// load the coders of a stage, then compute its duration (same model as setVoiceFilter)
-void __not_in_flash_func(setAdsrDurCoders)(uint8_t adsr,uint8_t adsrStage,uint16_t coder,uint16_t coderAtt)
-{
-    const uint32_t irq=save_and_disable_interrupts();                       // the interrupt that updates the inputs computes the same value: no interleaving
-    switch(adsrStage){
-        case ADSR_ATT:adsrCoderAtt[adsr]=coder;adsrCoderAttAtt[adsr]=coderAtt;break;
-        case ADSR_DEC:adsrCoderDec[adsr]=coder;adsrCoderDecAtt[adsr]=coderAtt;break;
-        case ADSR_SUS:adsrCoderSus[adsr]=coder;adsrCoderSusAtt[adsr]=coderAtt;break;
-        case ADSR_REL:adsrCoderRel[adsr]=coder;adsrCoderRelAtt[adsr]=coderAtt;break;
-        default:restore_interrupts(irq);return;
-    }
-    setAdsrDur(adsr,adsrStage);
-    restore_interrupts(irq);
-}
-
-// compute: the sustain level index (0..ADSR_MAX_LEVEL_CODERS), from the stored coders and the stored value of the level input
-void __not_in_flash_func(setAdsrLev)(uint8_t adsr)
-{
-    adsrLev[adsr]=(uint8_t)ctlCombine(adsrCoderLev[adsr],adsrCoderLevAtt[adsr],ctl_input_val[adsr_ctl_input_id[adsr][LEVE]],ADSR_LEV_SHIFT,0,ADSR_MAX_LEVEL_CODERS);
-}
-
-void __not_in_flash_func(setAdsrLevCoders)(uint8_t adsr,uint16_t coder,uint16_t coderAtt)
-{
-    const uint32_t irq=save_and_disable_interrupts();
-    adsrCoderLev[adsr]=coder;
-    adsrCoderLevAtt[adsr]=coderAtt;
-    setAdsrLev(adsr);
-    restore_interrupts(irq);
-}
-
-uint16_t adsrNext(uint32_t* currEchQ16,uint32_t stepQ16)    // production indice suivant dans rcCurve selon dur
-{
-    // avance
-    uint32_t next = *currEchQ16 + stepQ16;
-
-    // clamp fin de courbe
-    uint32_t maxQ16 = ((RC_SAMPLES_NB-1) << 16);
-    if (next >= maxQ16){next = maxQ16;}
-
-    *currEchQ16 = next;
-
-    // conversion Q16 → index entier
-    return (uint16_t)(next >> 16);
-}
-
-#define ADSR_RETRIGGER_FROM_LEVEL 1     // 1: a trigger that comes during a cycle starts the attack from the level reached (no sudden drop, no click) ; 0: always from 0
-static uint16_t adsrLastOut[MAX_ADSR];  // last output of every envelope, on the internal 0..65535 scale
-static uint32_t adsrAttStart[MAX_ADSR]; // level from which the current attack starts
-
-void __not_in_flash_func(adsrHandler)()
-{
-    if((millisCounter-adsrTime)>=adsrTimingInterval){
-        adsrTime=millisCounter;
-//uint32_t ints = save_and_disable_interrupts();gpio_put(TST_PIN,1);
-        for(uint8_t a=0;a<MAX_ADSR;a++)
-        {
-            int16_t   bol=0;
-            uint16_t  ov_=0;            // analog level output value
-            uint32_t  ov0;
-            uint32_t  o32;
-            uint8_t*  as=&adsrStatus[a];
-            uint16_t* ap=&adsrScopeBufPtr[a];
-            if (__builtin_expect(*as != ADSR_OFF, 0)) {
-
-                bol=0x7fff;
-                const uint32_t lev=(uint32_t)amplLevel[adsrLev[a]]<<1;   // the stages work on the 0..65535 scale (halved once, at the end of the stages): the level must be on this scale too
-                uint32_t* ce=&adsrCurrEch[a];            
-                uint32_t  cx=*ce>>16;   // prev currEch  
-                bool ledChge=false;
-
-                switch(*as){
-                    case ADSR_ATT:
-                        if(*ce==0){adsrAttStart[a]=ADSR_RETRIGGER_FROM_LEVEL?adsrLastOut[a]:0;adsrLeds[a]=WSLEDON|ADSR_WS_COL;ledChge=true;}   // first tick of an attack (every trigger sets *ce to 0)
-                        cx=adsrNext(ce,adsrDurAtt[a]);
-                        o32=adsrAttStart[a]+(((uint32_t)P16-adsrAttStart[a])*rcCurve[cx])/(uint32_t)P16;
-                        ov_=(uint16_t)o32;
-
-                        if (cx == RC_SAMPLES_NB-1) { *ce = 0; *as = ADSR_DEC;}
-                        break;
-
-                    case ADSR_DEC:
-                        // valeurs 1-x
-                        cx=adsrNext(ce,adsrDurDec[a]);
-                        ov0=rcCurve[cx];
-                        o32=(uint32_t)P16-(((uint32_t)P16-lev)*ov0)/(uint32_t)P16;
-                        ov_=(uint16_t)((o32>65535u)?65535u:o32);            // with a level near the top the result can reach 65536: it must not wrap to 0
-
-                        if (cx == RC_SAMPLES_NB-1) {*ce = 0; *as = ADSR_SUS;}                        
-                        break;
-
-                    case ADSR_SUS:
-                        cx=adsrNext(ce,adsrDurSus[a]);  // timing management                    
-                        ov_=(uint16_t)lev;
-
-                        if (cx == RC_SAMPLES_NB-1) { *ce = 0; *as = ADSR_REL;}
-                        break;
-
-                    case ADSR_REL:            
-                        // valeurs 1-x
-                        cx=adsrNext(ce,adsrDurRel[a]);
-                        ov0=rcCurve[cx];
-                        ov_=(uint16_t)(lev-(lev*ov0)/(uint32_t)P16);
-
-                        if (cx == RC_SAMPLES_NB-1) { *ce = 0; *as = ADSR_OFF;ov_=0;adsrLeds[a]=WSLEDOFF|ADSR_WS_COL;ledChge=true;} 
-                        break;
-
-                    default:break;
-                }
-                if(ledChge && a<ADSR_WS_2SHOW){setWsLeds(adsrLeds+a,ADSR_FIRST_LED+a,1,adsrLedsMask);}     // only the ADSR that have a LED
-                adsrLastOut[a]=ov_;     // kept for the next trigger
-                ov_ >>= 1;      // single conversion from the internal ~0-65536 scale to the int16 scale used by update_inputs, done once for all four stages
-                
-                // update connected level inputs
-                int16_t in_lev_id=ctl_output_id_chain[adsr_ctl_output_id[a][ADSR_SHAPE]];
-                if (__builtin_expect(in_lev_id != NO_LINK, 0)){
-                    ov_ &= 0x7fff; // écrêtage
-                    update_inputs(in_lev_id,ov_);
-                }
-
-                adsrScopeBufReal[a*ADSR_SCOPE_BUFFER_LEN + *ap]=ov_;
-
-                (*ap)++;  // until ADSR_OFF
-            }
-            else if(__builtin_expect(*ap!=0 && *ap<(ADSR_SCOPE_BUFFER_LEN-1),0)){       // effacement fin de courbe
-                int32_t* ab=&adsrScopeBufReal[a*ADSR_SCOPE_BUFFER_LEN];
-                for(uint16_t x=*ap;x<ADSR_SCOPE_BUFFER_LEN;x++){*(ab+x)=0;}
-                *ap=0;adsrScopeDisp[a]=true;   
-            }
-        
-            if(__builtin_expect(*ap>=ADSR_SCOPE_BUFFER_LEN,0)){*ap=0;adsrScopeDisp[a]=true;}
-        
-            // update connected bool inputs
-            int16_t in_bool_id=ctl_output_id_chain[adsr_ctl_output_id[a][ADSR_GATE]];
-            if (__builtin_expect(in_bool_id != NO_LINK, 0)){
-                update_inputs(in_bool_id,bol);
-            }
-        }
-//gpio_put(TST_PIN,0);restore_interrupts(ints);        
-    }
-}
 
 /* ******** irq buttons ******** */
 
@@ -470,6 +190,7 @@ void lf_mixer_init()
 static_assert(LFM_INPUTS_NB>=4,"setLfm needs 4 inputs (0 to 3)");
 
 static volatile uint8_t lfmDepth=0;
+#define LFM_LEV_PROD_SHIFT  31      // product of 2 amplitudes Q16 (unity 0x7fff << 16): >> 16 back to Q16, >> 15 for the unity 0x7fff
 // compute only: from the stored coders and the stored values of the inputs
 void __not_in_flash_func(setLfm)(uint8_t lfm)
 {
@@ -510,8 +231,17 @@ void __not_in_flash_func(setLfm)(uint8_t lfm)
 
     lfmOutputValues[lfm] = (int16_t)iv;
 
-    update_inputs(ctl_output_id_chain[lfm_ctl_output_id[0][lfm]],lfmOutputValues[lfm]);
-    
+    update_inputs(ctl_output_id_chain[lfm_ctl_output_id[LMUXO][lfm]],lfmOutputValues[lfm]);
+
+    // ---- level output (LMUXL): mix and gain read as level positions, the gain multiplies their amplitudes (law LAW_VOL) ----
+    // a product of amplitudes is a sum in dB: the depth of a modulation in dB does not depend on the gain (an ADSR on input 0: a VCA)
+    // computed only when an input is connected to it
+    const int16_t levChain=ctl_output_id_chain[lfm_ctl_output_id[LMUXL][lfm]];
+    if(levChain!=NO_LINK){
+        const int64_t p=(int64_t)levelLaw(LAW_VOL,intermediateOutputValues[lfm])*levelLaw(LAW_VOL,lfmGenAttValue[lfm]);   // Q16 x Q16, unity LEVEL_UNITY_Q16 each (levelLaw clips the positions)
+        update_inputs(levChain,(int16_t)levelPosQ16(LAW_VOL,(int32_t)(p>>LFM_LEV_PROD_SHIFT)));
+    }
+
     lfmDepth--;
 }
 
@@ -569,21 +299,13 @@ void disp_lfm(uint8_t lfm){
 
 /* ****** reverb/echo ****** */
 
-// tables of the echo, built once by fillEchoTables:
-// echoLevelTab: send and return levels, as waveLevel but over ECHO_RANGE_DB
+// table of the echo, built once by fillEchoTables (the send and return levels follow the law LAW_FX: levelLaw, sound_level_management.cpp):
 // echoFbTab:    feedback (Q15), on a log scale of the loss per repetition: from ECHO_FB_STEP1_DB at step 1 down to the loss of ECHO_FB_MAX_Q15 at the top step,
 //               so every step multiplies the number of audible repetitions by the same ratio
-static uint16_t echoLevelTab[WAVE_LEVEL_STEPS];
 static int16_t  echoFbTab[ECHO_INJ_STEPS];
 
 static void fillEchoTables()
 {
-    echoLevelTab[0] = 0;                                                                            // step 0: off
-    for (uint8_t k = 1; k < WAVE_LEVEL_STEPS; k++) {
-        const float db = -ECHO_RANGE_DB * (float)(WAVE_LEVEL_STEPS - 1 - k) / (float)(WAVE_LEVEL_STEPS - 2);   // 0 dB at the top step, -ECHO_RANGE_DB at step 1
-        echoLevelTab[k] = (uint16_t)roundf(32767.0f * powf(10.0f, db / 20.0f));
-    }
-
     const float lossMin = -20.0f * log10f((float)ECHO_FB_MAX_Q15 / 32768.0f);                      // loss per repetition at the top step (0.9 dB for 0.9)
     echoFbTab[0] = 0;                                                                               // step 0: no feedback, a single repetition
     for (uint8_t k = 1; k < ECHO_INJ_STEPS; k++) {
@@ -682,22 +404,13 @@ static inline int32_t sat32(int64_t x)
     return (x > INT32_MAX) ? INT32_MAX : ((x < INT32_MIN) ? INT32_MIN : (int32_t)x);
 }
 
-/*/ level of a send or return: table value of the coder + attenuated input, as the wave levels of setVoiceAmpl (but with echoLevelTab)
+// level of a send or return, 0..0x7fff: position of the coder + attenuated input, then the law LAW_FX (as the wave levels of setVoiceAmpl)
 static inline int32_t echoLevel(int32_t coder, int32_t att, int16_t input)
 {
     if (coder < 0) coder = 0;
-    if (coder > WAVE_LEVEL_STEPS - 1) coder = WAVE_LEVEL_STEPS - 1;
-    int32_t v = (int32_t)echoLevelTab[coder] + (((int32_t)input * att) >> MAX_ATT_CODER_SHIFT);
-    if (v < 0) v = 0;
-    if (v > 32767) v = 32767;
-    return v;
-}*/
-// level of a send or return: table value of the coder + attenuated input, as the wave levels of setVoiceAmpl (but with echoLevelTab)
-static inline int32_t echoLevel(int32_t coder, int32_t att, int16_t input)
-{
-    if (coder < 0) coder = 0;
-    if (coder > WAVE_LEVEL_STEPS - 1) coder = WAVE_LEVEL_STEPS - 1;
-    return ctlCombine(echoLevelTab[coder], att, input, 0, 0, 32767);    // shift 0: the input is added as a linear amplitude
+    if (coder > LEVEL_STEPS - 1) coder = LEVEL_STEPS - 1;
+    const int32_t pos = ctlCombine(coder << LEVEL_POS_SHIFT, att, input, 0, 0, LEVEL_POS_MAX);   // the input is added to the position
+    return levelLaw(LAW_FX, pos) >> 16;                                 // the sends and returns stay on the 0..0x7fff scale
 }
 // compute: delay, feedback and return of an echo, from the stored coders and the stored values of its inputs
 void __not_in_flash_func(setEcho)(uint8_t echo)
@@ -857,7 +570,7 @@ void __not_in_flash_func(echoProcess)(int32_t* vBuffer)
         s.retLast = retEnd;
 
         if (used) {
-            memset(bus, 0, sizeof(echoBus[0]));                 // ready for the next buffer
+            ramClear32(bus, ECHO_STEPS);                        // ready for the next buffer
             s.silent = 0;
         }
         else {
@@ -1087,15 +800,15 @@ void __not_in_flash_func(revbProcess)(int32_t* vBuffer)
 #endif
 
         if (used) {
-            memset(x, 0, sizeof(revbBus[0]));                   // ready for the next buffer
+            ramClear32(x, ECHO_STEPS);                          // ready for the next buffer
             s.silent = 0;
         }
         else {
             // stop once the output has stayed below REVB_SILENCE for longer than the longest line, then clear the lines
             s.silent = (peak < REVB_SILENCE) ? (s.silent + ECHO_STEPS) : 0;
             if (s.silent >= REVB_MAX_LINE + ECHO_STEPS) {
-                memset(buf, 0, sizeof(bufReverb[0]));           // about 40 us, once
-                memset(s.f, 0, sizeof(s.f));
+                ramClear32(buf, REV_BUF_LEN);                   // once
+                ramClear32(s.f, REVB_FDN);
                 s.state = REVB_IDLE;
             }
         }

@@ -63,12 +63,12 @@ struct Voice {
     uint32_t          noiseSeed;               // xorshift32 state
     int32_t           pinkState;               // state of the low-pass that makes the pink noise of this voice
 
-    volatile int16_t    genAmpl;               // genAmpl value
+    volatile int32_t    genAmpl;               // voice gain, Q16 (law LAW_VOL, LEVEL_UNITY_Q16 = unity), computed by setVoiceAmpl
     volatile int16_t    coderGenAmpl;          // genAmpl coder value
     volatile int16_t    coderGenAmplAtt;       // genAmpl input attenuator value    
     
-    volatile int16_t    basicWaveAmpl[BASIC_WAVES_NB];     // wave ampl value
-    volatile int16_t    newBasicWaveAmpl[BASIC_WAVES_NB];
+    volatile int32_t    basicWaveAmpl[BASIC_WAVES_NB];     // wave amplitude reached by fillVoiceBuffer_mono, Q16
+    volatile int32_t    newBasicWaveAmpl[BASIC_WAVES_NB];  // target of the wave amplitude, Q16 (law LAW_VOL), computed by setVoiceAmpl
     volatile uint16_t   coderWaveAmpl[BASIC_WAVES_NB];     // wave ampl coder value
     volatile uint16_t   coderWaveAmplAtt[BASIC_WAVES_NB];  // wave ampl input attenuator value
     
@@ -144,5 +144,15 @@ void lfosHandler();
 void lfosInit();
 
 int32_t ctlCombine(int32_t coder,int32_t att,int16_t input,uint8_t inShift,int32_t lo,int32_t hi);
+
+// soft clip (quadratic knee): below th the signal goes through ; above, out = th + d - d^2 / (4 w) = fs - (2 w - d)^2 / (4 w),
+// with d = |x| - th and w = fs - th: it reaches fs at d = 2 w with a zero slope ; beyond, out = fs
+struct SoftClip {
+    int32_t  th;                // threshold
+    int32_t  fs;                // full scale
+    uint32_t w2;                // 2 w: distance from the threshold at which the output reaches fs
+    uint32_t k;                 // 2^(sh + 32) / (4 w): e^2 / (4 w) = ((e^2 >> sh) * k) >> 32, with e = 2 w - d
+    uint8_t  sh;                // largest shift with 2^sh < 4 w: the most precise k that fits in 32 bits
+};
 
 #endif  //_FREQUENCES_H_

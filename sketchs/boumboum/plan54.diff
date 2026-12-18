@@ -1,0 +1,837 @@
+diff --git a/boumboum.cpp b/boumboum.cpp
+index 8c2163e..032cc56 100644
+--- a/boumboum.cpp
++++ b/boumboum.cpp
+@@ -52,7 +52,7 @@ extern const char menu0_names[][MENU_NAME_LEN];
+ 
+ #define VCE_VAR_F_NB (1+5)                              // voices frequencies menu
+ volatile int16_t menuVcesCodersF[CODER_NB];             // [0] curr input nb ; [1] freq ; [2] rc ; [3] freq att ; [4] rc att ; [5] gain coder
+-uint16_t menuMaxVcesCodersF[CODER_NB]={MAX_VOICES-1,VCES_MAX_FREQ_CODERS,MAXCODER_RC,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_16B_LINEAR_VALUE-1,0};
++uint16_t menuMaxVcesCodersF[CODER_NB]={MAX_VOICES-1,VCES_MAX_FREQ_CODERS,MAXCODER_RC,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,LEVEL_STEPS-1,0};
+ uint16_t* vcesVarF[CODER_NB];                           // inits dans menu.cpp ; les éléments inutilisés sont nullptr 
+ 
+ #define VCE_VAR_M_NB (1+2*VCES_OUTPUTS_NB)              // voices ampl menu : 6 waves, a level and an attenuator each
+diff --git a/const.h b/const.h
+index 00e878a..0cbcfd0 100644
+--- a/const.h
++++ b/const.h
+@@ -167,7 +167,7 @@ typedef enum {
+ 
+ #define GLCODER 14                      // general level of the synth: the same coder in every menu
+ #define GLCODERATT 13                   // attenuator of the general level input: the same coder in every menu
+-#define GL_CODER_INIT 255               // start-up value of the general level coder (0..MAX_CODER_VAL, shifted by CODER_BASE_SHIFT: 255 -> 0x7f80)
++#define GL_CODER_INIT (LEVEL_STEPS-1)        // start-up value of the general level coder (0..LEVEL_STEPS-1): unity gain
+ #define SUB_MENU_SWITCH 15              // in every first-level menu, the switch of this coder opens the sub-menu of the line (sequencers: channel menu)
+ #define SEQ_START_STOP_SW 16            // sequencers menu: start / stop of the sequencer of the line
+ #define SEQ_RESET_SW 17                 // sequencers menu: reset of the counter of the sequencer of the line
+@@ -207,13 +207,33 @@ typedef enum {
+ 
+ #define WAVE_LEVEL_STEPS 64                         // number of steps of the wave amplitude coders (0 = off)
+ 
++// level laws (plan 54): a level coder and its attenuated input are added as a position 0..LEVEL_POS_MAX (coder << LEVEL_POS_SHIFT + input),
++// then levelLaw() (sound_level_management.cpp) turns the position into an amplitude, Q16 (LEVEL_UNITY_Q16 = unity gain, at the top step)
++// the dB curve of a law is a cubic (Hermite) curve set by its range and by the size of its first and of its last step
++#define LEVEL_STEPS       WAVE_LEVEL_STEPS                  // steps of every level coder (0 = off, LEVEL_STEPS-1 = unity gain)
++#define LEVEL_POS_SHIFT   (15 - __builtin_ctz(LEVEL_STEPS))  // coder -> position (9: 512 positions per step)
++static_assert(LEVEL_STEPS == (1 << (15 - LEVEL_POS_SHIFT)), "LEVEL_STEPS must be a power of 2");
++#define LEVEL_POS_MAX     0x7fff                            // highest position (limit of the signed 16-bit inputs)
++#define LEVEL_UNITY_Q16   (0x7fff << 16)                    // amplitude of unity gain, Q16 (the old 0x7fff, with 16 fractional bits)
++#define VOL_RANGE_DB      69.0f                             // law LAW_VOL (waves, voice gain, general level): step 1 is VOL_RANGE_DB below the top step
++#define VOL_STEP_LOW_DB   0.5f                              // size of the first step (fine steps at the bottom: slow fade-out by hand)
++#define VOL_STEP_HIGH_DB  0.8f                              // size of the last step
++#define FX_RANGE_DB       30.0f                             // law LAW_FX (echo and reverb sends and returns)
++#define FX_STEP_LOW_DB    0.8f
++#define FX_STEP_HIGH_DB   0.2f                              // fine steps at the top
++enum Level_laws { LAW_VOL, LAW_FX, LEVEL_LAWS_NB };
++
++// soft clips (plan 54): above the threshold the signal bends (quadratic knee), it reaches full scale at twice the distance threshold -> full scale
++#define VOICE_CLIP_DB     (-6.0f)                           // threshold of the voice clip, dB below a full-scale voice (2^23 - 1)
++#define SYNTH_CLIP_DB     (-9.0f)                           // threshold of the general clip, dB below the full scale of the mix (2^31 - 1)
++
+ 
+ /* Voices */
+ 
+ #define MAX_VOICES 8 
+ #define VCES_MAX_FREQ_CODERS 8447         // 11 octaves of 768 steps, minus 1 (= FREQ_CODE_MAX)
+ #define VCES_MIN_FREQ_CODERS 47           // 17.1 Hz
+-#define VCES_MAX_AMPL_CODERS MAX_16B_LINEAR_VALUE
++#define VCES_MAX_AMPL_CODERS LEVEL_STEPS
+ #define GAIN_REDUC 8                    // gain reduction shift in fillVoices
+ 
+ /* lfos */
+@@ -393,7 +413,6 @@ static_assert((1 << ECHO_STEPS_SHIFT) == ECHO_STEPS, "ECHO_STEPS_SHIFT must be l
+ static_assert(((ECHO_BUF_LEN * 2) % 4) == 0, "the DMA clears bufEcho with 32-bit words");
+ 
+ #define ECHO_MIN_DELAY    1438                                  // 65 ms at 22050 Hz: delay of coder step 0 (shorter delays saturate)
+-#define ECHO_RANGE_DB     30.0f 
+ #define ECHO_FB_STEP1_DB  30.0f                                 // loss per repetition at feedback step 1 (the top step loses what ECHO_FB_MAX_Q15 gives)
+ #define ECHO_DUR_SHIFT    8                                     // input shift for the 128 steps of the duration (whole range with a full-scale input)
+ #define ECHO_INJ_STEPS    64                                    // steps of the feedback coder
+diff --git a/frequences.cpp b/frequences.cpp
+index 3b87955..8e093af 100644
+--- a/frequences.cpp
++++ b/frequences.cpp
+@@ -51,9 +51,13 @@ static int32_t voiceTmp[SAMPLES_PER_BUFFER];                   // mono signal of
+ 
+ extern volatile uint32_t millisCounter;
+ 
+-extern uint16_t amplLevel[];
+-extern int16_t  genSynthLevel;                  // general level of the synth (0..0x7fff), defined in sound_level_management.cpp
+-extern uint16_t waveLevel[WAVE_LEVEL_STEPS];    // wave amplitude of each step (0..0x7fff), defined in sound_level_management.cpp
++extern int32_t  genSynthLevel;                  // general level of the synth, Q16 (law LAW_VOL), defined in sound_level_management.cpp
++
++#define VOICE_FS         ((1 << 23) - 1)        // full scale of a voice at the output of the filter (y)
++#define SYNTH_FS         INT32_MAX              // full scale of the mix
++#define VOICE_OUT_SHIFT  (FILTER_PRE_SHIFT - FILTER_FRAC + 1)   // y << VOICE_OUT_SHIFT, times the gain Q16 by smmulr: y * 128 at unity gain, as before
++static SoftClip voiceClip;                      // soft clip of every voice, threshold VOICE_CLIP_DB (softClipInit, in sound_tables_init)
++static SoftClip synthClip;                      // soft clip of the mix, after the general level, threshold SYNTH_CLIP_DB
+ 
+ volatile uint32_t i2sUnderruns=0;               // number of times both i2s buffers were free at once: the DMA ran out of data (audible glitch)
+ 
+@@ -193,6 +197,31 @@ static void fillRcPeak()
+ }
+ 
+ // initialisation des tableaux pour permettre calcFreq()
++// soft clip: constants of a full scale fs and a threshold thDb (dB below fs)
++static void softClipInit(SoftClip* c,int32_t fs,float thDb)
++{
++    c->fs = fs;
++    c->th = (int32_t)lroundf((float)fs * powf(10.0f, thDb / 20.0f));
++    const uint32_t w  = (uint32_t)(fs - c->th);
++    const uint64_t w4 = 4ull * w;
++    c->w2 = 2u * w;
++    c->sh = (uint8_t)(63 - __builtin_clzll(w4 - 1));                   // 2^sh < 4 w: k stays below 2^32, and e^2 >> sh times k below 2^63
++    c->k  = (uint32_t)llround(ldexp(1.0, c->sh + 32) / (double)w4);    // 2^(sh + 32) / (4 w), computed once
++}
++
++static inline __attribute__((always_inline)) int32_t softClip(int32_t x, const SoftClip& c)
++{
++    const uint32_t a = (x < 0) ? (uint32_t)0 - (uint32_t)x : (uint32_t)x;   // magnitude, also for INT32_MIN
++    if (__builtin_expect(a <= (uint32_t)c.th, 1)) return x;               // below the threshold: no change (nearly always)
++    const uint32_t d = a - (uint32_t)c.th;
++    int32_t out = c.fs;
++    if (d < c.w2) {
++        const uint32_t e = c.w2 - d;                                      // th + d - d^2 / (4 w) = fs - (2 w - d)^2 / (4 w): this form never decreases when x grows, even rounded
++        out = c.fs - (int32_t)((((uint64_t)e * e >> c.sh) * c.k) >> 32);
++    }
++    return (x < 0) ? -out : out;
++}
++
+ void sound_tables_init()        
+ {  
+   printf("sound_tables_init\n");
+@@ -202,6 +231,8 @@ void sound_tables_init()
+   fillOctFreq();
+   fillOctIncr();
+   fillAmplIncr();
++  softClipInit(&voiceClip,VOICE_FS,VOICE_CLIP_DB);
++  softClipInit(&synthClip,SYNTH_FS,SYNTH_CLIP_DB);
+ }
+ 
+ // **********************  voices ************************
+@@ -457,6 +488,13 @@ static inline __attribute__((always_inline)) int32_t ssat29(int32_t x)    // cla
+     return r;
+ }
+ 
++static inline __attribute__((always_inline)) int32_t qadd(int32_t a, int32_t b)   // a + b limited to the int32 range: one instruction
++{
++    int32_t r;
++    asm("qadd %0, %1, %2" : "=r"(r) : "r"(a), "r"(b));
++    return r;
++}
++
+ static inline __attribute__((always_inline)) int32_t ssat24(int32_t x)    // clamp to +-2^23: a full-scale voice
+ {
+     int32_t r;
+@@ -804,10 +842,10 @@ static inline __attribute__((always_inline)) void oscBlock(OscBlock& b)
+         if (kWhite || kPink) {
+             seed ^= seed << 13;  seed ^= seed >> 17;  seed ^= seed << 5;          // xorshift32: a new random number at every sample, no repetition
+             const int32_t white = (int16_t)(seed >> 16);
+-            if (kWhite) pre += white * whiAmpl;
++            if (kWhite) pre += smmulr(white * 65536, whiAmpl);           // noise * amplitude (Q16)
+             if (kPink) {
+                 pink = (alpha * pink + (32768 - alpha) * white) >> 15; // one-pole low-pass of the white noise
+-                pre += pink * pnkAmpl;
++                pre += smmulr(pink * 65536, pnkAmpl);
+             }
+         }
+ 
+@@ -885,19 +923,19 @@ gpio_put(TST_PIN,1);
+     int32_t sqrTh = v->sqrTh;                                             // current width: it glides towards sqrThTarget
+ 
+ // wave amplitudes: the current values are stored in basicWaveAmpl[], the targets are written in newBasicWaveAmpl[] by setVoiceAmpl()
+-    volatile int16_t* waveAmplSin    = &v->basicWaveAmpl[WSIN];
+-    volatile int16_t* newWaveAmplSin = &v->newBasicWaveAmpl[WSIN];
+-    volatile int16_t* waveAmplTri    = &v->basicWaveAmpl[WTRI];
+-    volatile int16_t* newWaveAmplTri = &v->newBasicWaveAmpl[WTRI];
+-    volatile int16_t* waveAmplSaw    = &v->basicWaveAmpl[WSAW];
+-    volatile int16_t* newWaveAmplSaw = &v->newBasicWaveAmpl[WSAW];
+-    volatile int16_t* waveAmplSqr    = &v->basicWaveAmpl[WSQR];
+-    volatile int16_t* newWaveAmplSqr = &v->newBasicWaveAmpl[WSQR];
+-    volatile int16_t* waveAmplWhi    = &v->basicWaveAmpl[WHIT];
+-    volatile int16_t* newWaveAmplWhi = &v->newBasicWaveAmpl[WHIT];
+-    volatile int16_t* waveAmplPnk    = &v->basicWaveAmpl[PONK];
+-    volatile int16_t* newWaveAmplPnk = &v->newBasicWaveAmpl[PONK];
+-    volatile int16_t* waveAmplGen    = &v->genAmpl;
++    volatile int32_t* waveAmplSin    = &v->basicWaveAmpl[WSIN];
++    volatile int32_t* newWaveAmplSin = &v->newBasicWaveAmpl[WSIN];
++    volatile int32_t* waveAmplTri    = &v->basicWaveAmpl[WTRI];
++    volatile int32_t* newWaveAmplTri = &v->newBasicWaveAmpl[WTRI];
++    volatile int32_t* waveAmplSaw    = &v->basicWaveAmpl[WSAW];
++    volatile int32_t* newWaveAmplSaw = &v->newBasicWaveAmpl[WSAW];
++    volatile int32_t* waveAmplSqr    = &v->basicWaveAmpl[WSQR];
++    volatile int32_t* newWaveAmplSqr = &v->newBasicWaveAmpl[WSQR];
++    volatile int32_t* waveAmplWhi    = &v->basicWaveAmpl[WHIT];
++    volatile int32_t* newWaveAmplWhi = &v->newBasicWaveAmpl[WHIT];
++    volatile int32_t* waveAmplPnk    = &v->basicWaveAmpl[PONK];
++    volatile int32_t* newWaveAmplPnk = &v->newBasicWaveAmpl[PONK];
++    volatile int32_t* waveAmplGen    = &v->genAmpl;
+ 
+ // fast loop computing the sample indices (unrolled x4: the loop overhead is paid once per 4 samples)
+     uint32_t phase = v->phase;
+@@ -918,18 +956,18 @@ gpio_put(TST_PIN,1);
+     const int32_t sqrEnd   = *newWaveAmplSqr, whiEnd   = *newWaveAmplWhi, pnkEnd   = *newWaveAmplPnk;
+     const int32_t sinStart = first ? 0 : *waveAmplSin,  triStart = first ? 0 : *waveAmplTri,  sawStart = first ? 0 : *waveAmplSaw;   // first buffer: waves rise from 0 during the first sub-block
+     const int32_t sqrStart = first ? sqrEnd : *waveAmplSqr,  whiStart = first ? whiEnd : *waveAmplWhi,  pnkStart = first ? pnkEnd : *waveAmplPnk;
+-    int32_t sinAmpl = sinStart << 16, triAmpl = triStart << 16, sawAmpl = sawStart << 16;                  // running amplitudes of the ramped waves, Q16
++    int32_t sinAmpl = sinStart, triAmpl = triStart, sawAmpl = sawStart;                                    // running amplitudes of the ramped waves, Q16
+ 
+     for (uint32_t sb = 0; sb < SAMPLES_PER_BUFFER; sb += RAMP_LEN)        // one pass per sub-block
+     {
+         const int32_t jb = (int32_t)(sb >> RAMP_SHIFT) + 1;               // sub-block number, 1..SUBBLOCKS
+-        // the waves ramp in Q16 (16 fractional bits): even amplitudes of a few units ramp smoothly, evenly over the 4 sub-blocks
+-        const int32_t sinNext = first ? (sinEnd << 16) : (sinStart << 16) + (((sinEnd - sinStart) * jb) << (16 - SUBBLOCKS_SHIFT));    // value reached at the end of this sub-block
+-        const int32_t triNext = first ? (triEnd << 16) : (triStart << 16) + (((triEnd - triStart) * jb) << (16 - SUBBLOCKS_SHIFT));    // (first buffer: the target already at the end of sub-block 1)
+-        const int32_t sawNext = first ? (sawEnd << 16) : (sawStart << 16) + (((sawEnd - sawStart) * jb) << (16 - SUBBLOCKS_SHIFT));
+-        const int32_t sqrNow  = sqrStart + ((sqrEnd - sqrStart) * jb) / (int32_t)SUBBLOCKS;     // value used during this sub-block
+-        const int32_t whiNow  = whiStart + ((whiEnd - whiStart) * jb) / (int32_t)SUBBLOCKS;
+-        const int32_t pnkNow  = pnkStart + ((pnkEnd - pnkStart) * jb) / (int32_t)SUBBLOCKS;
++        // the amplitudes are Q16 (16 fractional bits): even the lowest steps ramp smoothly, evenly over the 4 sub-blocks (64-bit product: no overflow)
++        const int32_t sinNext = first ? sinEnd : sinStart + (int32_t)(((int64_t)(sinEnd - sinStart) * jb) >> SUBBLOCKS_SHIFT);    // value reached at the end of this sub-block
++        const int32_t triNext = first ? triEnd : triStart + (int32_t)(((int64_t)(triEnd - triStart) * jb) >> SUBBLOCKS_SHIFT);    // (first buffer: the target already at the end of sub-block 1)
++        const int32_t sawNext = first ? sawEnd : sawStart + (int32_t)(((int64_t)(sawEnd - sawStart) * jb) >> SUBBLOCKS_SHIFT);
++        const int32_t sqrNow  = sqrStart + (int32_t)(((int64_t)(sqrEnd - sqrStart) * jb) >> SUBBLOCKS_SHIFT);   // value used during this sub-block, Q16
++        const int32_t whiNow  = whiStart + (int32_t)(((int64_t)(whiEnd - whiStart) * jb) >> SUBBLOCKS_SHIFT);
++        const int32_t pnkNow  = pnkStart + (int32_t)(((int64_t)(pnkEnd - pnkStart) * jb) >> SUBBLOCKS_SHIFT);
+ 
+         // per-sample ramps
+         const int32_t sinInc = (sinNext - sinAmpl) >> RAMP_SHIFT;         // step per sample, Q16
+@@ -958,8 +996,8 @@ gpio_put(TST_PIN,1);
+             const float   sqrD = (float)sqrTh * (1.0f / 2048.0f);
+             const float   sqrK = 32767.0f / ((sqrD > 0.5f) ? sqrD : (1.0f - sqrD));
+             b.sqrTh  = (uint32_t)sqrTh;
+-            b.sqrAHi =  (int32_t)((1.0f - sqrD) * sqrK) * sqrNow;         // zero-mean levels, multiplied by the amplitude once per sub-block
+-            b.sqrALo = -(int32_t)(sqrD * sqrK) * sqrNow;
++            b.sqrAHi =  smmulr((int32_t)((1.0f - sqrD) * sqrK) * 65536, sqrNow);    // zero-mean levels, multiplied by the amplitude (Q16) once per sub-block
++            b.sqrALo = -smmulr((int32_t)(sqrD * sqrK) * 65536, sqrNow);
+         }
+         b.whiAmpl = whiNow;  b.pnkAmpl = pnkNow;
+         b.seed = nSeed;  b.pink = pink_state_loc;
+@@ -982,14 +1020,10 @@ gpio_put(TST_PIN,1);
+     const int32_t attInc = (levEnd - levFrom) << (22 - GEN_RAMP_SHIFT);   // per-sample step, Q22
+     int32_t       attAcc = levFrom << 22;                                 // 256 << 22 = 2^30: unity gain fits in a signed 32-bit word
+ 
+-    const int32_t genEnd   = *waveAmplGen;                                // voice gain: ramps from its value at the end of the previous buffer
++    const int32_t genEnd   = *waveAmplGen;                                // voice gain, Q16: ramps from its value at the end of the previous buffer
+     const int32_t genFrom  = first ? genEnd : genLast[voiceNum];
+-    const int32_t genInc   = genEnd - genFrom;
+-    int32_t       genAcc   = genFrom << GEN_RAMP_SHIFT;
+-
+-    // output limiter: y * 128 * gen must stay below 2^31, otherwise the product wraps around and gives loud noise ; y is clipped instead
+-    const int32_t genMax = (genEnd > genFrom) ? genEnd : genFrom;
+-    const int32_t yMax   = (genMax > 2) ? (0x7fffffff / (128 * genMax)) : 8388607;      // never more than 2^23 - 1 (a full-scale voice)
++    const int32_t genInc   = (genEnd - genFrom) >> GEN_RAMP_SHIFT;        // per sample (the last sample stays within 2^GEN_RAMP_SHIFT Q16 units of genEnd)
++    int32_t       genAcc   = genFrom;
+ 
+     // echo and reverb sends: levels read once per buffer, 4 steps per buffer from their value at the end of the previous buffer
+     // a voice sends only if its send level and its gain are not 0: a silent voice does not keep the effects running
+@@ -1021,16 +1055,14 @@ gpio_put(TST_PIN,1);
+         for (uint32_t i = sb; i < sb + RAMP_LEN; i += 2) {                // section 2 (resonant), voice gain, mix into the output (left = right), sends: two samples per pass
+             int32_t o[2];
+             for (uint32_t k = 0; k < 2; k++) {
+-                int32_t y = filterSectionLim(s2, s3, voiceTmp[i + k], c[3], c[4], c[5]);
+-                if (y >  yMax) y =  yMax;                                 // clip: never more than a full-scale voice, and no overflow in the gain product
+-                if (y < -yMax) y = -yMax;
++                const int32_t y = softClip(filterSectionLim(s2, s3, voiceTmp[i + k], c[3], c[4], c[5]), voiceClip);   // never more than a full-scale voice: the gain product cannot overflow
+                 genAcc += genInc;
+-                o[k] = (y * (1 << (FILTER_PRE_SHIFT - FILTER_FRAC))) * (genAcc >> GEN_RAMP_SHIFT);
++                o[k] = smmulr(y << VOICE_OUT_SHIFT, genAcc);                  // y * 128 * gain (unity: LEVEL_UNITY_Q16)
+ #ifdef TEST_REVERB
+-                if (!testDryMute) { vb[0] += o[k]; vb[1] += o[k]; }
++                if (!testDryMute) { vb[0] = qadd(vb[0], o[k]); vb[1] = qadd(vb[1], o[k]); }
+ #else
+-                vb[0] += o[k];
+-                vb[1] += o[k];
++                vb[0] = qadd(vb[0], o[k]);                                    // limited sums: beyond full scale the mix stays at the limit instead of jumping to the opposite one
++                vb[1] = qadd(vb[1], o[k]);
+ #endif
+                 vb += 2;
+             }
+@@ -1143,7 +1175,7 @@ void envLogDump()                                       // call it from the main
+ 
+ // ---- general level of the synth (setSynthLevel, sound_level_management.cpp): applied to the whole mix, after the echo and the reverb ----
+ // one pass over the buffer ; the level ramps over the buffer, from the value reached at the end of the previous buffer to genSynthLevel: no step, no click
+-// the level never exceeds 0x7fff / 32768 (less than 1): the product cannot overflow, no limiter is needed
++// the level never exceeds LEVEL_UNITY_Q16 (less than 1): the product cannot overflow ; then the soft clip of the mix (SYNTH_CLIP_DB)
+ // left = right everywhere in the mix (voices, echo, reverb): one product per pair of samples, copied to both channels (to change if the mix becomes stereo)
+ 
+ static int32_t synthLevelLast = -1;                     // level reached at the end of the previous buffer (-1: first buffer, no ramp)
+@@ -1163,12 +1195,12 @@ static void __not_in_flash_func(synthLevelApply)(int32_t* vBuffer)
+     const int32_t levFrom = (synthLevelLast < 0) ? levEnd : synthLevelLast;
+     synthLevelLast = levEnd;
+ 
+-    const int32_t levInc = levEnd - levFrom;                                    // per sample, on the scale of levAcc
+-    int32_t       levAcc = levFrom << GEN_RAMP_SHIFT;                           // level << 9: reaches levEnd << 9 at the last sample
++    const int32_t levInc = (levEnd - levFrom) >> GEN_RAMP_SHIFT;                // per sample, Q16
++    int32_t       levAcc = levFrom;
+     int32_t*      vb     = vBuffer;
+     for (uint32_t i = 0; i < SAMPLES_PER_BUFFER; i++) {
+         levAcc += levInc;
+-        const int32_t y = smmulr(vb[0], levAcc << (16 - GEN_RAMP_SHIFT)) << 1;  // vb * level / 32768: smmulr gives vb * (level << 16) / 2^32, hence the << 1
++        const int32_t y = softClip(smmulr(vb[0], levAcc) << 1, synthClip);     // vb * level / 32768: smmulr gives vb * (level Q16) / 2^32, hence the << 1
+         vb[0] = y;
+         vb[1] = y;
+         vb += 2;
+diff --git a/frequences.h b/frequences.h
+index 3e462cd..499a9ec 100644
+--- a/frequences.h
++++ b/frequences.h
+@@ -63,12 +63,12 @@ struct Voice {
+     uint32_t          noiseSeed;               // xorshift32 state
+     int32_t           pinkState;               // state of the low-pass that makes the pink noise of this voice
+ 
+-    volatile int16_t    genAmpl;               // genAmpl value
++    volatile int32_t    genAmpl;               // voice gain, Q16 (law LAW_VOL, LEVEL_UNITY_Q16 = unity), computed by setVoiceAmpl
+     volatile int16_t    coderGenAmpl;          // genAmpl coder value
+     volatile int16_t    coderGenAmplAtt;       // genAmpl input attenuator value    
+     
+-    volatile int16_t    basicWaveAmpl[BASIC_WAVES_NB];     // wave ampl value
+-    volatile int16_t    newBasicWaveAmpl[BASIC_WAVES_NB];
++    volatile int32_t    basicWaveAmpl[BASIC_WAVES_NB];     // wave amplitude reached by fillVoiceBuffer_mono, Q16
++    volatile int32_t    newBasicWaveAmpl[BASIC_WAVES_NB];  // target of the wave amplitude, Q16 (law LAW_VOL), computed by setVoiceAmpl
+     volatile uint16_t   coderWaveAmpl[BASIC_WAVES_NB];     // wave ampl coder value
+     volatile uint16_t   coderWaveAmplAtt[BASIC_WAVES_NB];  // wave ampl input attenuator value
+     
+@@ -145,4 +145,14 @@ void lfosInit();
+ 
+ int32_t ctlCombine(int32_t coder,int32_t att,int16_t input,uint8_t inShift,int32_t lo,int32_t hi);
+ 
++// soft clip (quadratic knee): below th the signal goes through ; above, out = th + d - d^2 / (4 w) = fs - (2 w - d)^2 / (4 w),
++// with d = |x| - th and w = fs - th: it reaches fs at d = 2 w with a zero slope ; beyond, out = fs
++struct SoftClip {
++    int32_t  th;                // threshold
++    int32_t  fs;                // full scale
++    uint32_t w2;                // 2 w: distance from the threshold at which the output reaches fs
++    uint32_t k;                 // 2^(sh + 32) / (4 w): e^2 / (4 w) = ((e^2 >> sh) * k) >> 32, with e = 2 w - d
++    uint8_t  sh;                // largest shift with 2^sh < 4 w: the most precise k that fits in 32 bits
++};
++
+ #endif  //_FREQUENCES_H_
+\ No newline at end of file
+diff --git a/input_tables_management.cpp b/input_tables_management.cpp
+index cc4b5c0..a2f307f 100644
+--- a/input_tables_management.cpp
++++ b/input_tables_management.cpp
+@@ -84,7 +84,7 @@ extern int16_t   echo_ctl_input_id[ECHO_INPUTS_NB][MAX_ECHO];
+ //      le coder et l'entrée sont linéaires (fréquences : 768 pas par octave, décalage d'entrée 3) ; la somme est convertie à la fin de setxxxxyyyy
+ //      en un pas de lecture de table (vitesse de lecture), table lue dans le handler de l'objet (lfosHandler, adsrHandler, fillVoices etc) à sa propre fréquence d'échantillonnage
+ // Cas des amplitudes
+-//      le coder est d'abord converti par sa table de niveaux (waveLevel, amplLevel), puis l'entrée atténuée s'y ajoute en linéaire (décalage 0)
++//      le coder est d'abord converti en position (coder << LEVEL_POS_SHIFT), l'entrée atténuée s'y ajoute (décalage 0), puis levelLaw donne l'amplitude Q16 (lois LAW_VOL, LAW_FX)
+ //
+ // il y a 2 types de sorties :
+ //      les signaux audio
+diff --git a/menus.cpp b/menus.cpp
+index 1d0ef11..190e581 100644
+--- a/menus.cpp
++++ b/menus.cpp
+@@ -180,7 +180,7 @@ uint8_t menuLevel=0;                                        // depth of the menu
+ 
+ extern uint16_t genSynthLevelCoder;                         // general level of the synth (sound_level_management.cpp)
+ extern uint16_t genSynthLevelAttCoder;
+-extern int16_t  genSynthLevel;
++extern int32_t  genSynthLevel;
+ 
+ // sequencer
+ // sequencers menu (one line per sequencer):
+@@ -885,8 +885,8 @@ void muteLedUpdate()
+ // general level of the synth for the title line: coder and dB (" (128)-6dB")
+ static void synthLevelStr(char* s,uint8_t len)
+ {
+-    const int32_t lev=(genSynthLevel>0)?genSynthLevel:1;          // level 0: the dB of the smallest level (-90dB) instead of -inf
+-    snprintf(s,len," (%u)%ddB",genSynthLevelCoder,(int)lroundf(20.0f*log10f((float)lev/32768.0f)));
++    const int32_t lev=(genSynthLevel>0)?genSynthLevel:1;          // level 0: the dB of the smallest level (-157dB) instead of -inf
++    snprintf(s,len," (%u)%ddB",genSynthLevelCoder,(int)lroundf(20.0f*log10f((float)lev/(float)LEVEL_UNITY_Q16)));
+ }
+ 
+ void title_dsp(const char* title,uint8_t item,uint8_t type,float v0, int32_t v1, int32_t v2){
+@@ -1561,7 +1561,7 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
+     // general level of the synth: GLCODER and GLCODERATT are active in every menu, at the same place, with a single value (not indexed by the line)
+     var[GLCODER-1]=&genSynthLevelCoder;
+     var[GLCODERATT-1]=&genSynthLevelAttCoder;
+-    maxi[GLCODER]=MAX_CODER_VAL;
++    maxi[GLCODER]=LEVEL_STEPS-1;
+     maxi[GLCODERATT]=MAX_ATT_CODER_VAL;
+     cTC[GLCODER]=(int16_t)genSynthLevelCoder;           // the coders start from the current values: no jump when entering the menu
+     menuCodersReload(object_type,line,var,cTC);         // the coders start from the values of the line: what a previous visit left in cTC is not written back
+diff --git a/miscControls.cpp b/miscControls.cpp
+index 1758727..15cceb5 100644
+--- a/miscControls.cpp
++++ b/miscControls.cpp
+@@ -7,6 +7,7 @@
+ #include "miscControls.h"
+ #include "input_tables_management.h"
+ #include "frequences.h"
++#include "sound_level_management.h"
+ #include "leds.h"
+ #include "hardware/sync.h"
+ #include "hardware/dma.h"
+@@ -569,21 +570,13 @@ void disp_lfm(uint8_t lfm){
+ 
+ /* ****** reverb/echo ****** */
+ 
+-// tables of the echo, built once by fillEchoTables:
+-// echoLevelTab: send and return levels, as waveLevel but over ECHO_RANGE_DB
++// table of the echo, built once by fillEchoTables (the send and return levels follow the law LAW_FX: levelLaw, sound_level_management.cpp):
+ // echoFbTab:    feedback (Q15), on a log scale of the loss per repetition: from ECHO_FB_STEP1_DB at step 1 down to the loss of ECHO_FB_MAX_Q15 at the top step,
+ //               so every step multiplies the number of audible repetitions by the same ratio
+-static uint16_t echoLevelTab[WAVE_LEVEL_STEPS];
+ static int16_t  echoFbTab[ECHO_INJ_STEPS];
+ 
+ static void fillEchoTables()
+ {
+-    echoLevelTab[0] = 0;                                                                            // step 0: off
+-    for (uint8_t k = 1; k < WAVE_LEVEL_STEPS; k++) {
+-        const float db = -ECHO_RANGE_DB * (float)(WAVE_LEVEL_STEPS - 1 - k) / (float)(WAVE_LEVEL_STEPS - 2);   // 0 dB at the top step, -ECHO_RANGE_DB at step 1
+-        echoLevelTab[k] = (uint16_t)roundf(32767.0f * powf(10.0f, db / 20.0f));
+-    }
+-
+     const float lossMin = -20.0f * log10f((float)ECHO_FB_MAX_Q15 / 32768.0f);                      // loss per repetition at the top step (0.9 dB for 0.9)
+     echoFbTab[0] = 0;                                                                               // step 0: no feedback, a single repetition
+     for (uint8_t k = 1; k < ECHO_INJ_STEPS; k++) {
+@@ -682,22 +675,13 @@ static inline int32_t sat32(int64_t x)
+     return (x > INT32_MAX) ? INT32_MAX : ((x < INT32_MIN) ? INT32_MIN : (int32_t)x);
+ }
+ 
+-/*/ level of a send or return: table value of the coder + attenuated input, as the wave levels of setVoiceAmpl (but with echoLevelTab)
+-static inline int32_t echoLevel(int32_t coder, int32_t att, int16_t input)
+-{
+-    if (coder < 0) coder = 0;
+-    if (coder > WAVE_LEVEL_STEPS - 1) coder = WAVE_LEVEL_STEPS - 1;
+-    int32_t v = (int32_t)echoLevelTab[coder] + (((int32_t)input * att) >> MAX_ATT_CODER_SHIFT);
+-    if (v < 0) v = 0;
+-    if (v > 32767) v = 32767;
+-    return v;
+-}*/
+-// level of a send or return: table value of the coder + attenuated input, as the wave levels of setVoiceAmpl (but with echoLevelTab)
++// level of a send or return, 0..0x7fff: position of the coder + attenuated input, then the law LAW_FX (as the wave levels of setVoiceAmpl)
+ static inline int32_t echoLevel(int32_t coder, int32_t att, int16_t input)
+ {
+     if (coder < 0) coder = 0;
+-    if (coder > WAVE_LEVEL_STEPS - 1) coder = WAVE_LEVEL_STEPS - 1;
+-    return ctlCombine(echoLevelTab[coder], att, input, 0, 0, 32767);    // shift 0: the input is added as a linear amplitude
++    if (coder > LEVEL_STEPS - 1) coder = LEVEL_STEPS - 1;
++    const int32_t pos = ctlCombine(coder << LEVEL_POS_SHIFT, att, input, 0, 0, LEVEL_POS_MAX);   // the input is added to the position
++    return levelLaw(LAW_FX, pos) >> 16;                                 // the sends and returns stay on the 0..0x7fff scale
+ }
+ // compute: delay, feedback and return of an echo, from the stored coders and the stored values of its inputs
+ void __not_in_flash_func(setEcho)(uint8_t echo)
+diff --git a/sound_level_management.cpp b/sound_level_management.cpp
+index f06f35c..7e17d05 100644
+--- a/sound_level_management.cpp
++++ b/sound_level_management.cpp
+@@ -2,6 +2,7 @@
+ #include <string.h>
+ #include <math.h>
+ #include <stdint.h>
++#include <stdlib.h>
+ #include "pico/stdlib.h"
+ #include "hardware/dma.h"
+ #include "frequences.h"
+@@ -14,15 +15,14 @@
+ extern Voice voices[MAX_VOICES];
+ extern int16_t ctl_input_val[TOTAL_INPUTS_ID_REAL];
+ 
+-int16_t  genSynthLevel=GL_CODER_INIT<<CODER_BASE_SHIFT;  // general level of the synth, 0..0x7fff: computed by setSynthLevel, read once per buffer by fillVoiceBuffer
+-uint16_t genSynthLevelCoder=GL_CODER_INIT;                // general level coder (GLCODER), 0..MAX_CODER_VAL
++int32_t  genSynthLevel=LEVEL_UNITY_Q16;                    // general level of the synth, Q16 (law LAW_VOL): computed by setSynthLevel, read once per buffer by fillVoiceBuffer
++uint16_t genSynthLevelCoder=GL_CODER_INIT;                // general level coder (GLCODER), 0..LEVEL_STEPS-1
+ uint16_t genSynthLevelAttCoder=0;                         // attenuator of the general level input (GLCODERATT), 0..MAX_ATT_CODER_VAL
+ 
+ uint8_t stepAmpl=MAX_16B_LINEAR_VALUE/16;     // number of steps per 3 dB
+-uint16_t amplLevel[MAX_16B_LINEAR_VALUE];     // old law, 3 dB steps: voice gain (an integer multiplier: 1 at step 1) and any other user of the table
+-uint16_t waveLevel[WAVE_LEVEL_STEPS];         // new law of the wave amplitudes: WAVE_LEVEL_STEPS fine steps over AMPL_RANGE_DB
++uint16_t amplLevel[MAX_16B_LINEAR_VALUE];     // old law, 3 dB steps: still used by the ADSR sustain (to replace with the ADSR work)
+ 
+-#define AMPL_RANGE_DB   69.0f                 // range of the wave coders: step 1 is AMPL_RANGE_DB below the top step (0x7fff); lower it if step 1 is too quiet
++static int32_t levelTab[LEVEL_LAWS_NB][LEVEL_STEPS+1];   // amplitude of every step of every law, Q16 ; one more entry (= the top step) for the interpolation above the top step
+ 
+ 
+ // *************************** tables *******************************
+@@ -32,13 +32,49 @@ void showAmplIncr(){
+   for(uint8_t i=0;i<MAX_16B_LINEAR_VALUE;i++){
+       printf("%d %d\n",i,amplLevel[i]);
+   }
+-  printf("  niveaux des ondes (%d pas sur %.0f dB)\n",WAVE_LEVEL_STEPS,AMPL_RANGE_DB);
+-  for(uint8_t i=0;i<WAVE_LEVEL_STEPS;i++){
+-      printf("%d %d\n",i,waveLevel[i]);
+-  }
+   printf("\n");
+ }
+ 
++void showLevelLaws(){                                                                   // dB of every step of the level laws (TEST_SYNTH_LEVEL)
++  static const char* lawNames[LEVEL_LAWS_NB]={"VOL","FX"};
++  for(uint8_t law=0;law<LEVEL_LAWS_NB;law++){
++      printf("  law %s: step Q16 dB\n",lawNames[law]);
++      for(uint8_t k=0;k<LEVEL_STEPS;k++){
++          const int32_t a=levelTab[law][k];
++          const float   db=(a>0)?20.0f*log10f((float)a/(float)LEVEL_UNITY_Q16):-999.0f;
++          const int     dbx100=(int)lroundf(db*100.0f);                                  // no float printf: it needs a lot of stack
++          printf("  %2u %10ld %s%d.%02d\n",k,(long)a,(dbx100<0)?"-":"",abs(dbx100)/100,abs(dbx100)%100);
++      }
++  }
++}
++
++// dB of step k (1..LEVEL_STEPS-1) of a law: cubic (Hermite) curve from -rangeDb at step 1 to 0 dB at the top step,
++// whose slope gives a first step of lowDb and a last step of highDb (slopes in dB per step)
++static float levelDb(uint8_t k,float rangeDb,float lowDb,float highDb){
++    const float n=(float)(LEVEL_STEPS-2);                                               // steps from step 1 to the top step
++    const float x=(float)(k-1)/n;                                                       // 0 at step 1, 1 at the top step
++    const float x2=x*x, x3=x2*x;
++    return -rangeDb*(2.0f*x3-3.0f*x2+1.0f)+lowDb*n*(x3-2.0f*x2+x)+highDb*n*(x3-x2);
++}
++
++static void fillLevelTab(int32_t* t,float rangeDb,float lowDb,float highDb){
++    t[0]=0;                                                                             // step 0: off
++    for(uint8_t k=1;k<LEVEL_STEPS-1;k++){
++        t[k]=(int32_t)lroundf((float)LEVEL_UNITY_Q16*powf(10.0f,levelDb(k,rangeDb,lowDb,highDb)/20.0f));
++    }
++    t[LEVEL_STEPS-1]=t[LEVEL_STEPS]=LEVEL_UNITY_Q16;                                    // top step: unity gain, exactly
++}
++
++// amplitude (Q16) of a position 0..LEVEL_POS_MAX: linear interpolation between two steps of the law
++int32_t __not_in_flash_func(levelLaw)(uint8_t law,int32_t pos){
++    if(pos<=0){return 0;}
++    if(pos>LEVEL_POS_MAX){pos=LEVEL_POS_MAX;}
++    const int32_t* t=levelTab[law];
++    const int32_t  i=pos>>LEVEL_POS_SHIFT;
++    const int32_t  f=pos&((1<<LEVEL_POS_SHIFT)-1);
++    return t[i]+(int32_t)(((int64_t)(t[i+1]-t[i])*f)>>LEVEL_POS_SHIFT);
++}
++
+ void fillAmplIncr(){          // fonctionne avec stepAmpl mini 2 !!!
+ 
+     amplLevel[0]=0;
+@@ -53,13 +89,8 @@ void fillAmplIncr(){          // fonctionne avec stepAmpl mini 2 !!!
+ 
+     assert(amplLevel[MAX_16B_LINEAR_VALUE-1] <= 32767);
+ 
+-    waveLevel[0]=0;                                                                                 // wave amplitudes: finer steps, and a range that stays audible down to step 1
+-    for(uint8_t k=1;k<WAVE_LEVEL_STEPS;k++){
+-        const float db=-AMPL_RANGE_DB*(float)(WAVE_LEVEL_STEPS-1-k)/(float)(WAVE_LEVEL_STEPS-2);    // 0 dB at the top step, -AMPL_RANGE_DB at step 1
+-        waveLevel[k]=(uint16_t)roundf(32767.0f*powf(10.0f,db/20.0f));
+-    }
+-
+-    assert(waveLevel[WAVE_LEVEL_STEPS-1] <= 32767);
++    fillLevelTab(levelTab[LAW_VOL],VOL_RANGE_DB,VOL_STEP_LOW_DB,VOL_STEP_HIGH_DB);   // waves, voice gain, general level
++    fillLevelTab(levelTab[LAW_FX],FX_RANGE_DB,FX_STEP_LOW_DB,FX_STEP_HIGH_DB);        // echo and reverb sends and returns
+   //showAmplIncr();
+ }
+ // ***************** glide of the level set by the coder *****************
+@@ -74,7 +105,7 @@ void fillAmplIncr(){          // fonctionne avec stepAmpl mini 2 !!!
+ 
+ static int32_t  glideS1[MAX_VOICES][BASIC_WAVES_NB+1];        // Q16, first pole
+ static int32_t  glideS2[MAX_VOICES][BASIC_WAVES_NB+1];        // Q16, second pole
+-static int16_t  glideBase[MAX_VOICES][BASIC_WAVES_NB+1];      // smoothed level used by setVoiceAmpl()
++static int16_t  glideBase[MAX_VOICES][BASIC_WAVES_NB+1];      // smoothed position used by setVoiceAmpl() (the glide works on the positions: even steps in dB)
+ static bool     glideEnabled=false;
+ static uint16_t glideTicks=0;
+ #define GLIDE_HALF_Q16  (1<<15)                               // half a level unit in Q16: rounding, and end of the glide
+@@ -90,10 +121,9 @@ uint16_t voiceAmplAtt(const Voice* v,uint8_t item){
+     return (item==BASIC_WAVES_NB)?(uint16_t)v->coderGenAmplAtt:(uint16_t)v->coderWaveAmplAtt[item];
+ }
+ 
+-static inline int32_t levelOf(const Voice* v,uint8_t item){                             // level given by the coder: a wave (fine law) or the voice gain (3 dB law)
++static inline int32_t levelOf(const Voice* v,uint8_t item){                             // position given by the coder of a wave or of the voice gain (0..LEVEL_POS_MAX)
+     const uint16_t c=voiceAmplCoder(v,item);
+-    if(item==BASIC_WAVES_NB){return amplLevel[(c<MAX_16B_LINEAR_VALUE)?c:(MAX_16B_LINEAR_VALUE-1)];}
+-    return waveLevel[(c<WAVE_LEVEL_STEPS)?c:(WAVE_LEVEL_STEPS-1)];
++    return (int32_t)((c<LEVEL_STEPS)?c:(LEVEL_STEPS-1))<<LEVEL_POS_SHIFT;
+ }
+ 
+ static inline int32_t baseLevel(const Voice* v,uint8_t item){
+@@ -128,16 +158,18 @@ void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){
+ }*/
+ 
+ // compute: the target level of a wave (item 0..5) or of the voice gain (item 6), from the stored coders and the stored value of its input
++// the input is added to the position of the coder (shift 0), then the law LAW_VOL gives the amplitude, Q16
+ void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){                          // fitted for waves & genAmpl gain control !!
+ 
+-    const int32_t amplMax=32767;                                                        // waves and genAmpl are both int16_t (0..0x7fff)
+     const int16_t valeur=ctl_input_val[v->voice_ctl_input_id[VSPW+item]];               // the amplitude inputs are laid out from VSPW on: VSPW + wave number (6 = gain)
+ 
+     if(item==BASIC_WAVES_NB){                                                           // gain of the voice
+-        v->genAmpl=(int16_t)ctlCombine(baseLevel(v,item),v->coderGenAmplAtt,valeur,0,0,amplMax);                   // shift 0: the input is added as a linear amplitude
++        const int32_t pos=ctlCombine(baseLevel(v,item),v->coderGenAmplAtt,valeur,0,0,LEVEL_POS_MAX);
++        v->genAmpl=levelLaw(LAW_VOL,pos);
+     }
+     else if(item<BASIC_WAVES_NB){                                                       // waves
+-        v->newBasicWaveAmpl[item]=(int16_t)ctlCombine(baseLevel(v,item),v->coderWaveAmplAtt[item],valeur,0,0,amplMax);
++        const int32_t pos=ctlCombine(baseLevel(v,item),v->coderWaveAmplAtt[item],valeur,0,0,LEVEL_POS_MAX);
++        v->newBasicWaveAmpl[item]=levelLaw(LAW_VOL,pos);
+     }
+ }
+ 
+@@ -249,15 +281,17 @@ void __not_in_flash_func(ampGlideTick)(){
+ }
+ 
+ // ***************** general level of the synth *****************
+-// coders GLCODER (level, 0..MAX_CODER_VAL) and GLCODERATT (attenuator of the level input): active in every menu, always at the same place
+-// genSynthLevel (0..0x7fff) multiplies the whole mix (voices, echo and reverb) at the end of fillVoiceBuffer, with a ramp over the buffer
+-// linear law for now (the input shaping module will come later) ; there is no general level input yet: its value is taken as 0
++// coders GLCODER (level, 0..LEVEL_STEPS-1) and GLCODERATT (attenuator of the level input): active in every menu, always at the same place
++// genSynthLevel (Q16, law LAW_VOL) multiplies the whole mix (voices, echo and reverb) at the end of fillVoiceBuffer, with a ramp over the buffer
++// there is no general level input yet: its value is taken as 0
+ 
+ // compute only: the general level, from the stored coders
+ void __not_in_flash_func(setSynthLevel)()
+ {
+     const int16_t input=0;                                                              // no general level input yet
+-    genSynthLevel=(int16_t)ctlCombine((int32_t)genSynthLevelCoder<<CODER_BASE_SHIFT,genSynthLevelAttCoder,input,0,0,0x7fff);   // shift 0: the input is added as a linear level
++    const int32_t c=(genSynthLevelCoder<LEVEL_STEPS)?genSynthLevelCoder:(LEVEL_STEPS-1);
++    const int32_t pos=ctlCombine(c<<LEVEL_POS_SHIFT,genSynthLevelAttCoder,input,0,0,LEVEL_POS_MAX);   // the input is added to the position
++    genSynthLevel=levelLaw(LAW_VOL,pos);
+ }
+ 
+ // load the coders of the general level, then compute it
+diff --git a/sound_level_management.h b/sound_level_management.h
+index 7da47d6..799571b 100644
+--- a/sound_level_management.h
++++ b/sound_level_management.h
+@@ -3,6 +3,8 @@
+ 
+ 
+ void fillAmplIncr();
++int32_t levelLaw(uint8_t law, int32_t pos);                                          // amplitude, Q16, of a position 0..LEVEL_POS_MAX on a law (LAW_VOL, LAW_FX)
++void showLevelLaws();                                                                 // prints the dB of every step of the level laws
+ void setVoiceAmplCoders(Voice* v, uint8_t item, uint16_t coder, uint16_t coderAtt);   // load the coders of a wave (item 0..5) or of the voice gain (item 6), then compute the level
+ void setVoiceAmpl(Voice* v, uint8_t item);                                            // compute only, from the stored coders and the stored value of the input
+ uint16_t voiceAmplCoder(const Voice* v, uint8_t item);                                // coder of a wave or of the voice gain
+diff --git a/tests.cpp b/tests.cpp
+index d108263..9927879 100644
+--- a/tests.cpp
++++ b/tests.cpp
+@@ -1,6 +1,8 @@
+ #include <stdio.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdlib.h>
++#include <math.h>
+ #include <unistd.h>
+ #include "pico/stdlib.h"
+ #include "pico/time.h"
+@@ -146,11 +148,11 @@ void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,int8_t cr,int16_t
+ }
+ 
+ void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint8_t coderAmp,uint8_t  coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave){
+-    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,wave,coderAmp, coderAmpAtt,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,0,0,0,0);   
++    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,wave,coderAmp, coderAmpAtt,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);   
+ }
+ 
+ void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,int8_t cr,int16_t crAtt){
+-    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,0,0,0,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,0,0,0,0);
++    vsetup(v,coderFreq,coderFreqAtt,cr,crAtt,0,0,0,0,0,0,coderFreq+INCRNB,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);
+ }    
+ 
+ void lfoSetup(uint8_t lfo,float freq,uint8_t fAtt,uint8_t rc,uint8_t rcAtt)
+@@ -320,7 +322,7 @@ void oldTest()
+         uint16_t coderFil=calcCoderFreq(220.0f);           
+         uint8_t  coderAttF=125;
+         uint8_t  coderAmp=5;
+-        uint8_t  coderAttAmp=48;         
++        uint8_t  coderAttAmp=176;                   // plan 54: 48 -> 176 (the input is added to the position): same peak, -14.5 dB
+         int8_t   cr=10;
+         uint8_t  crAtt=64;
+         uint8_t  freqLfo=0;
+@@ -396,7 +398,7 @@ void oldTest()
+         setVoiceFilter(&voices[1],calcCoderFreq(freq),100,150,0,255); 
+         obj_connect(objects_first_input_id[VOICE____]+1*VOICES_INPUTS_NB+VFIL,objects_first_output_id[LFO______]+filtLfo*LFO_OUTPUTS_NB+LTRI);
+ #endif        
+-        voiceConfig(v,WSIN,calcCoderFreq(freq),v_f_att,freqLfo,coderLfo5Hz,0,5,adsr,adsrLfo,coderLfo8sec,1,0); //1740 3392 1200
++        voiceConfig(v,WSIN,calcCoderFreq(freq),v_f_att,freqLfo,coderLfo5Hz,0,136,adsr,adsrLfo,coderLfo8sec,1,0); // plan 54: level attenuator 5 -> 136: same peak, -34.2 dB
+         //voiceConfig(v,WSIN,calcCoderFreq(350.0f),7,1,3392,0,30,adsr,3,calcLfoCoderFreq(0.12),1,0);   //calcLfoCoderFreq(5.5)
+ 
+         asetup(adsr,96,60,11,90);
+@@ -405,7 +407,7 @@ void oldTest()
+         setLfosFrequency(filtLfo);
+         setLfosCycleRCoders(filtLfo,0,0);     //MAXCODER_RC/2,0);
+ 
+-        setVoiceAmplCoders(&voices[v],5,30,0);
++        setVoiceAmplCoders(&voices[v],5,32,0);                     // plan 54: coder 30 -> 32, same level as before (-36.8 dB)
+ 
+         // séquenceur
+ #ifdef SEQ_MODULATION
+@@ -432,7 +434,7 @@ void oldTest()
+         //      lfo5->mux1inp1 coder[1][1]=32563
+         //      mux1->mux0inp1
+         uint8_t adsr=2;
+-        sound3(2,WSIN,calcCoderFreq(880.0f),70,0,30,1,0,adsr,0,0,1,1,1,2,5,coderLfo5_5Hz,5,coderLfo5_5Hz);    //calcLfoCoderFreq(5.5),5,calcLfoCoderFreq(5.5));
++        sound3(2,WSIN,calcCoderFreq(880.0f),70,0,183,1,0,adsr,0,0,1,1,1,2,5,coderLfo5_5Hz,5,coderLfo5_5Hz);    // plan 54: level attenuator 30 -> 183: same peak, -18.6 dB
+         asetup(adsr,127,32,16,127);
+     }
+ 
+@@ -506,7 +508,7 @@ void oldTest()
+         obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VSPW,objects_first_output_id[ADSR_____]+adsr*ADSR_OUTPUTS_NB+ADSR_SHAPE); // adsr -> sine level
+ 
+         // niveau de sinus de la voix & niveau de l'entrée (adsr piloté par séquencer)
+-        setVoiceAmplCoders(&voices[voice],WSIN,0,3);   
++        setVoiceAmplCoders(&voices[voice],WSIN,0,123);              // plan 54: level attenuator 3 -> 123: same peak, -38.6 dB
+     }        
+     printf("========================================\n");
+ 
+@@ -689,7 +691,7 @@ void test_reverb()
+     const uint16_t coderF = calcCoderFreq(REVB_TEST_FREQ);
+ 
+     // the voice: wave level 0 + ADSR through the attenuator, filter wide open, gain coder 1, no echo
+-    vsetup(v, coderF, 0, 0, REVB_TEST_ATT, 0, 0, REVB_TEST_WAVE, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, 1, 0, 0, 0, WAVE_LEVEL_STEPS - 1, 0);
++    vsetup(v, coderF, 0, 0, REVB_TEST_ATT, 0, 0, REVB_TEST_WAVE, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, LEVEL_STEPS - 1, 0, 0, 0, WAVE_LEVEL_STEPS - 1, 0);
+     revbTestWave = REVB_TEST_WAVE;
+     obj_connect(objects_first_input_id[VOICE____] + v * VOICES_INPUTS_NB + VSPW + REVB_TEST_WAVE,
+                 objects_first_output_id[ADSR_____] + REVB_TEST_ADSR * ADSR_OUTPUTS_NB + ADSR_SHAPE);
+@@ -715,7 +717,7 @@ void test_reverb()
+ 
+ extern uint16_t          genSynthLevelCoder;
+ extern uint16_t          genSynthLevelAttCoder;
+-extern int16_t           genSynthLevel;
++extern int32_t           genSynthLevel;
+ extern volatile uint32_t synthLevelTimeSum, synthLevelTimeMax, synthLevelCalls;
+ extern bool              i2s_running;
+ 
+@@ -724,20 +726,21 @@ extern bool              i2s_running;
+ #define SL_TEST_FREQ     440.0f                                 // Hz
+ #define SL_TEST_WAVE_LEV (WAVE_LEVEL_STEPS-10)                  // sine level: about 10 dB below the top
+ #define SL_TEST_HOLD_MS  500                                    // time measured after a setting
+-#define SL_SWEEP_STEP_MS 4                                      // sweep: one coder step every 4 ms (about 1 s from 0 to 255)
++#define SL_SWEEP_STEP_MS 16                                     // sweep: one coder step every 16 ms (about 1 s from 0 to LEVEL_STEPS-1)
+ 
+ struct SlTestStep {
+     const char* text;
+-    int16_t     coder;                                          // value of the general level coder ; -1: sweep 0 -> 255 -> 0
++    int16_t     coder;                                          // value of the general level coder ; -1: sweep 0 -> LEVEL_STEPS-1 -> 0
+ };
+ 
+ static const SlTestStep slTestSteps[] = {
+-    { "coder 255: the level used until now (0x7f80)",            255 },
+-    { "coder 128: -6 dB",                                         128 },
+-    { "coder 64: -12 dB",                                          64 },
+-    { "coder 0: silence",                                           0 },
+-    { "sweep 0 -> 255 -> 0 (about 2 s): listen for clicks",       -1 },
+-    { "coder 255",                                                255 },
++    { "coder 63: unity gain (0 dB)",                              LEVEL_STEPS-1 },
++    { "coder 56: -6.5 dB",                                        LEVEL_STEPS-8 },
++    { "coder 48: -15.7 dB",                                       LEVEL_STEPS-16 },
++    { "coder 1: -69 dB, the lowest audible step",                 1 },
++    { "coder 0: silence",                                         0 },
++    { "sweep 0 -> 63 -> 0 (about 2 s): listen for clicks",        -1 },
++    { "coder 63",                                                 LEVEL_STEPS-1 },
+ };
+ 
+ static void slTestWait(uint32_t ms)                             // waits while the audio keeps running
+@@ -749,8 +752,9 @@ static void slTestWait(uint32_t ms)                             // waits while t
+ static void slTestReport()                                      // level and time of the level loop since the last report
+ {
+     const uint32_t n = synthLevelCalls;
+-    printf("   coder %u, level %d (0x%04x) ; level loop: mean %lu us, max %lu us over %lu buffers\n",
+-           genSynthLevelCoder, genSynthLevel, (unsigned)genSynthLevel,
++    const int32_t dbx100 = (genSynthLevel > 0) ? (int32_t)lroundf(2000.0f * log10f((float)genSynthLevel / (float)LEVEL_UNITY_Q16)) : -99900;   // dB x 100 (no float printf)
++    printf("   coder %u, level %ld (Q16), %s%ld.%02ld dB ; level loop: mean %lu us, max %lu us over %lu buffers\n",
++           genSynthLevelCoder, (long)genSynthLevel, (dbx100 < 0) ? "-" : "", (long)(labs(dbx100) / 100), (long)(labs(dbx100) % 100),
+            (unsigned long)(n ? synthLevelTimeSum / n : 0), (unsigned long)synthLevelTimeMax, (unsigned long)n);
+     synthLevelTimeSum = 0; synthLevelTimeMax = 0; synthLevelCalls = 0;  // written by fillVoiceBuffer, in the main loop as here: no masking needed
+ }
+@@ -762,8 +766,10 @@ void test_synth_level()
+ 
+     if (!i2s_running) { i2s_start(true); muteLedUpdate(); }    // testSetup runs before i2s_start(true) in main: without it, no buffer is played
+ 
+-    // the voice: a sine, filter wide open, gain coder 1, no echo, no reverb
+-    vsetup(v, calcCoderFreq(SL_TEST_FREQ), 0, 0, 0, WSIN, SL_TEST_WAVE_LEV, 0, 0, 0, 0, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, 1, 0, 0, 0, 0, 0);
++    showLevelLaws();                                            // plan 54: dB of every step of the laws LAW_VOL and LAW_FX
++
++    // the voice: a sine, filter wide open, unity gain, no echo, no reverb
++    vsetup(v, calcCoderFreq(SL_TEST_FREQ), 0, 0, 0, WSIN, SL_TEST_WAVE_LEV, 0, 0, 0, 0, FILTER_CODE_MAX, 0, MAX_ATT_CODER_VAL, 0, 0, LEVEL_STEPS-1, 0, 0, 0, 0, 0);
+     const uint16_t coderStart = genSynthLevelCoder;             // set back at the end of the test
+ 
+     const uint8_t nb = sizeof(slTestSteps) / sizeof(slTestSteps[0]);
+@@ -777,8 +783,8 @@ void test_synth_level()
+                 slTestWait(SL_TEST_HOLD_MS);
+             }
+             else {
+-                for (int16_t c = 0; c <= MAX_CODER_VAL; c++)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
+-                for (int16_t c = MAX_CODER_VAL; c >= 0; c--)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
++                for (int16_t c = 0; c <= LEVEL_STEPS-1; c++)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
++                for (int16_t c = LEVEL_STEPS-1; c >= 0; c--)  { setSynthLevelCoders((uint16_t)c, genSynthLevelAttCoder); slTestWait(SL_SWEEP_STEP_MS); }
+             }
+             slTestReport();                                     // level and time after the step
+         }
+@@ -807,7 +813,7 @@ void test_ping_init()
+         asetup(adsr,1,84,0,0,0);    //void asetup(uint8_t adsr,uint8_t att,uint8_t dec, uint8_t sus,uint8_t rel, uint8_t lev)
+         //vsetup(v,coderf,0,0,120,0,0,WSIN,coderf+INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,63,0,0,0);
+         //setEchoCoder(0,100,0,50,0,63,0);setRevbCoder(0,0,0,0,0,0,0);
+-        vsetup(v,coderf,0,0,120,0,0,w,coderf+2*INCRNB,0,MAX_ATT_CODER_VAL,0,0,1,0,0,0,0,0);    // void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint16_t coderAmp,uint16_t coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave,int16_t filterFr,int16_t filterFrAtt,int16_t filterLevAtt,int16_t filterRes,int16_t filterResAtt,uint8_t cga,uint16_t cgaa,uint8_t echo,uint8_t echoAtt,uint8_t revb,uint8_t revbAtt)
++        vsetup(v,coderf,0,0,120,0,0,w,coderf+2*INCRNB,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);    // void vsetup(uint8_t v,uint16_t coderFreq,uint16_t coderFreqAtt,uint16_t coderAmp,uint16_t coderAmpAtt,int8_t cr,int16_t crAtt,uint8_t wave,int16_t filterFr,int16_t filterFrAtt,int16_t filterLevAtt,int16_t filterRes,int16_t filterResAtt,uint8_t cga,uint16_t cgaa,uint8_t echo,uint8_t echoAtt,uint8_t revb,uint8_t revbAtt)
+         //setRevbCoder(0,100,0,63,0,63,0);setEchoCoder(0,0,0,0,0,0,0);
+ }
+ #endif // TEST_PING
+@@ -830,9 +836,9 @@ void test_A()       // son "a"
+     uint8_t b=2;
+ 
+ 
+-    vsetup(v0,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
+-    vsetup(v1,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
+-    vsetup(v2,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,4,0,0,0,0,0);
++    vsetup(v0,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);
++    vsetup(v1,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);
++    vsetup(v2,coderF,6,0,0,w,0,40,w2,0,10,FILTER_CODE_MAX,0,MAX_ATT_CODER_VAL,0,0,LEVEL_STEPS-1,0,0,0,0,0);
+ 
+     setVoiceFilter(&voices[v0],calcCoderFreq(f0),0,64,200,0);
+     setVoiceFilter(&voices[v1],calcCoderFreq(f1),0,32,200,0);
+@@ -1228,7 +1234,7 @@ void testVoiceInit(uint8_t vv,uint8_t w)
+         for(uint8_t w=0;w<BASIC_WAVES_NB;w++){coderWAA[w]=0;}
+         coderWAA[wave]=0;
+ 
+-        coderGA=1;
++        coderGA=LEVEL_STEPS-1;
+         coderGAA=0;
+         
+         vsetup(voice,coderF,coderFAtt,coderWA[wave],coderWAA[wave],cr,crAtt,wave,coderFilterF,coderFilterFAtt,coderFilterLevAtt,coderFilterRes,coderFilterResAtt,coderGA,coderGAA,63,0,0,0); 
+diff --git a/util.cpp b/util.cpp
+index aeb4fcd..d31a742 100644
+--- a/util.cpp
++++ b/util.cpp
+@@ -378,7 +378,7 @@ void setup(){
+     sound_tables_init();
+ 
+     float fr0=440;                  // initial frequency of every voice
+-    uint8_t cga=1;                  // initial gain for genAmpl
++    uint8_t cga=LEVEL_STEPS-1;      // initial gain coder of every voice: unity gain
+     voicesInit(voices,fr0,cga);     // every waveAmpl = 0 ; every voice's genAmpl = cga
+ 
+     // ****** lfos ******
+@@ -406,7 +406,7 @@ void setup(){
+     i2sSetup(_i2s_pio,PICO_AUDIO_I2S_DATA_PIN,i2s_dma_buffers);     // start i2s engine
+ 
+     setVoiceAmplCoders(&voices[0],WSIN,WAVE_LEVEL_STEPS-1,0);
+-    printf("demo sinus f:%f rc:%i ampl:%d\n",fr0,cga,voices[0].basicWaveAmpl[WSIN]);delay_ms(100);      
++    printf("demo sinus f:%f rc:%i ampl:%ld\n",fr0,cga,(long)voices[0].basicWaveAmpl[WSIN]);delay_ms(100);      
+     
+     // tous les genAmpl sont à cga ; toutes les wavesAmpl à 0 sauf voices[0] sinus
+     fillVoices();                   // après i2sSetup avant scope de démo ; i2S non démarré 
+@@ -428,7 +428,7 @@ void setup(){
+     scope(i2s_buf0,voices[0].frequency,14,true,true,0,0,0,0,0);     // scope mode_data
+ 
+     // après démo mute voices[0] sinus
+-    setVoiceAmplCoders(&voices[0],WSIN,cga,0);
++    setVoiceAmplCoders(&voices[0],WSIN,0,0);
+ 
+     printf("waiting emergency tb to continue\n");
+     // gpio_irq_set = false;            // wait for the touch button to start

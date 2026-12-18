@@ -7,7 +7,7 @@
 
 #include "rc_33tables.h"
 
-#define VERSION "v1.5b"
+#define VERSION "v1.5c"
 
 #define PROTO
 
@@ -167,7 +167,7 @@ typedef enum {
 
 #define GLCODER 14                      // general level of the synth: the same coder in every menu
 #define GLCODERATT 13                   // attenuator of the general level input: the same coder in every menu
-#define GL_CODER_INIT 255               // start-up value of the general level coder (0..MAX_CODER_VAL, shifted by CODER_BASE_SHIFT: 255 -> 0x7f80)
+#define GL_CODER_INIT (LEVEL_STEPS-1)        // start-up value of the general level coder (0..LEVEL_STEPS-1): unity gain
 #define SUB_MENU_SWITCH 15              // in every first-level menu, the switch of this coder opens the sub-menu of the line (sequencers: channel menu)
 #define SEQ_START_STOP_SW 16            // sequencers menu: start / stop of the sequencer of the line
 #define SEQ_RESET_SW 17                 // sequencers menu: reset of the counter of the sequencer of the line
@@ -207,13 +207,33 @@ typedef enum {
 
 #define WAVE_LEVEL_STEPS 64                         // number of steps of the wave amplitude coders (0 = off)
 
+// level laws (plan 54): a level coder and its attenuated input are added as a position 0..LEVEL_POS_MAX (coder << LEVEL_POS_SHIFT + input),
+// then levelLaw() (sound_level_management.cpp) turns the position into an amplitude, Q16 (LEVEL_UNITY_Q16 = unity gain, at the top step)
+// the dB curve of a law is a cubic (Hermite) curve set by its range and by the size of its first and of its last step
+#define LEVEL_STEPS       WAVE_LEVEL_STEPS                  // steps of every level coder (0 = off, LEVEL_STEPS-1 = unity gain)
+#define LEVEL_POS_SHIFT   (15 - __builtin_ctz(LEVEL_STEPS))  // coder -> position (9: 512 positions per step)
+static_assert(LEVEL_STEPS == (1 << (15 - LEVEL_POS_SHIFT)), "LEVEL_STEPS must be a power of 2");
+#define LEVEL_POS_MAX     0x7fff                            // highest position (limit of the signed 16-bit inputs)
+#define LEVEL_UNITY_Q16   (0x7fff << 16)                    // amplitude of unity gain, Q16 (the old 0x7fff, with 16 fractional bits)
+#define VOL_RANGE_DB      69.0f                             // law LAW_VOL (waves, voice gain, general level): step 1 is VOL_RANGE_DB below the top step
+#define VOL_STEP_LOW_DB   0.5f                              // size of the first step (fine steps at the bottom: slow fade-out by hand)
+#define VOL_STEP_HIGH_DB  0.8f                              // size of the last step
+#define FX_RANGE_DB       30.0f                             // law LAW_FX (echo and reverb sends and returns)
+#define FX_STEP_LOW_DB    0.8f
+#define FX_STEP_HIGH_DB   0.2f                              // fine steps at the top
+enum Level_laws { LAW_VOL, LAW_FX, LEVEL_LAWS_NB };
+
+// soft clips (plan 54): above the threshold the signal bends (quadratic knee), it reaches full scale at twice the distance threshold -> full scale
+#define VOICE_CLIP_DB     (-6.0f)                           // threshold of the voice clip, dB below a full-scale voice (2^23 - 1)
+#define SYNTH_CLIP_DB     (-9.0f)                           // threshold of the general clip, dB below the full scale of the mix (2^31 - 1)
+
 
 /* Voices */
 
 #define MAX_VOICES 8 
 #define VCES_MAX_FREQ_CODERS 8447         // 11 octaves of 768 steps, minus 1 (= FREQ_CODE_MAX)
 #define VCES_MIN_FREQ_CODERS 47           // 17.1 Hz
-#define VCES_MAX_AMPL_CODERS MAX_16B_LINEAR_VALUE
+#define VCES_MAX_AMPL_CODERS LEVEL_STEPS
 #define GAIN_REDUC 8                    // gain reduction shift in fillVoices
 
 /* lfos */
@@ -393,7 +413,6 @@ static_assert((1 << ECHO_STEPS_SHIFT) == ECHO_STEPS, "ECHO_STEPS_SHIFT must be l
 static_assert(((ECHO_BUF_LEN * 2) % 4) == 0, "the DMA clears bufEcho with 32-bit words");
 
 #define ECHO_MIN_DELAY    1438                                  // 65 ms at 22050 Hz: delay of coder step 0 (shorter delays saturate)
-#define ECHO_RANGE_DB     30.0f 
 #define ECHO_FB_STEP1_DB  30.0f                                 // loss per repetition at feedback step 1 (the top step loses what ECHO_FB_MAX_Q15 gives)
 #define ECHO_DUR_SHIFT    8                                     // input shift for the 128 steps of the duration (whole range with a full-scale input)
 #define ECHO_INJ_STEPS    64                                    // steps of the feedback coder
@@ -441,6 +460,10 @@ enum Irq_prof_ids { IRQP_CODER, IRQP_LFO, IRQP_ADSR, IRQP_LFMSCOPE, IRQP_AMPGLID
 #ifdef TEST_IRQ_PROF
 #define IRQ_PROF_ADD(id,d)  do{ irqProfSum[id]+=(d); if((d)>irqProfMax[id]){irqProfMax[id]=(d);} }while(0)
 #define IRQ_PROF(id,call)   do{ const uint32_t t0_=time_us_32(); call; const uint32_t d_=time_us_32()-t0_; IRQ_PROF_ADD(id,d_); }while(0)
+#define ADSR_PROF_LED    1              // flags of the slowest pass of adsrHandler (miscControls.cpp): the LED of the envelope was set
+#define ADSR_PROF_LEVEL  2              // update_inputs of ADSR_SHAPE
+#define ADSR_PROF_GATE   4              // update_inputs of ADSR_GATE
+#define ADSR_PROF_SCOPE  8              // end of curve: the scope buffer was cleared
 #else
 #define IRQ_PROF(id,call)   call
 #endif

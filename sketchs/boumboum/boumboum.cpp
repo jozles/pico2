@@ -52,7 +52,7 @@ extern const char menu0_names[][MENU_NAME_LEN];
 
 #define VCE_VAR_F_NB (1+5)                              // voices frequencies menu
 volatile int16_t menuVcesCodersF[CODER_NB];             // [0] curr input nb ; [1] freq ; [2] rc ; [3] freq att ; [4] rc att ; [5] gain coder
-uint16_t menuMaxVcesCodersF[CODER_NB]={MAX_VOICES-1,VCES_MAX_FREQ_CODERS,MAXCODER_RC,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_16B_LINEAR_VALUE-1,0};
+uint16_t menuMaxVcesCodersF[CODER_NB]={MAX_VOICES-1,VCES_MAX_FREQ_CODERS,MAXCODER_RC,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,LEVEL_STEPS-1,0};
 uint16_t* vcesVarF[CODER_NB];                           // inits dans menu.cpp ; les éléments inutilisés sont nullptr 
 
 #define VCE_VAR_M_NB (1+2*VCES_OUTPUTS_NB)              // voices ampl menu : 6 waves, a level and an attenuator each

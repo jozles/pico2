@@ -1,0 +1,142 @@
+diff --git a/def/lfm_outputs_names.def b/def/lfm_outputs_names.def
+index e56d953..9efa337 100644
+--- a/def/lfm_outputs_names.def
++++ b/def/lfm_outputs_names.def
+@@ -1,3 +1,4 @@
+ /* outputs names for lfmux */
+ 
+-    X(LMUXO,"OUT")
+\ No newline at end of file
++    X(LMUXO,"OUT")      // the gain multiplies the mix (frequencies, duty cycles, cutoffs...)
++    X(LMUXL,"LEV")      // level output: the gain multiplies amplitudes (law LAW_VOL), for the level inputs
+\ No newline at end of file
+diff --git a/miscControls.cpp b/miscControls.cpp
+index fea4e1f..f473c46 100644
+--- a/miscControls.cpp
++++ b/miscControls.cpp
+@@ -505,6 +505,7 @@ void lf_mixer_init()
+ static_assert(LFM_INPUTS_NB>=4,"setLfm needs 4 inputs (0 to 3)");
+ 
+ static volatile uint8_t lfmDepth=0;
++#define LFM_LEV_PROD_SHIFT  31      // product of 2 amplitudes Q16 (unity 0x7fff << 16): >> 16 back to Q16, >> 15 for the unity 0x7fff
+ // compute only: from the stored coders and the stored values of the inputs
+ void __not_in_flash_func(setLfm)(uint8_t lfm)
+ {
+@@ -545,8 +546,17 @@ void __not_in_flash_func(setLfm)(uint8_t lfm)
+ 
+     lfmOutputValues[lfm] = (int16_t)iv;
+ 
+-    update_inputs(ctl_output_id_chain[lfm_ctl_output_id[0][lfm]],lfmOutputValues[lfm]);
+-    
++    update_inputs(ctl_output_id_chain[lfm_ctl_output_id[LMUXO][lfm]],lfmOutputValues[lfm]);
++
++    // ---- level output (LMUXL): mix and gain read as level positions, the gain multiplies their amplitudes (law LAW_VOL) ----
++    // a product of amplitudes is a sum in dB: the depth of a modulation in dB does not depend on the gain (an ADSR on input 0: a VCA)
++    // computed only when an input is connected to it
++    const int16_t levChain=ctl_output_id_chain[lfm_ctl_output_id[LMUXL][lfm]];
++    if(levChain!=NO_LINK){
++        const int64_t p=(int64_t)levelLaw(LAW_VOL,intermediateOutputValues[lfm])*levelLaw(LAW_VOL,lfmGenAttValue[lfm]);   // Q16 x Q16, unity LEVEL_UNITY_Q16 each (levelLaw clips the positions)
++        update_inputs(levChain,(int16_t)levelPosQ16(LAW_VOL,(int32_t)(p>>LFM_LEV_PROD_SHIFT)));
++    }
++
+     lfmDepth--;
+ }
+ 
+diff --git a/sound_level_management.cpp b/sound_level_management.cpp
+index 07f8dda..221703f 100644
+--- a/sound_level_management.cpp
++++ b/sound_level_management.cpp
+@@ -75,12 +75,11 @@ int32_t __not_in_flash_func(levelLaw)(uint8_t law,int32_t pos){
+     return t[i]+(int32_t)(((int64_t)(t[i+1]-t[i])*f)>>LEVEL_POS_SHIFT);
+ }
+ 
+-// inverse of levelLaw: position 0..LEVEL_POS_MAX whose amplitude is ampl (0..0x7fff, amplitude scale of the inputs)
+-// used by the ADSR (rcCurvePos): its curve, made for an amplitude, is sent as the position that gives this amplitude
+-int32_t __not_in_flash_func(levelPos)(uint8_t law,int32_t ampl){
+-    if(ampl<=0){return 0;}
++// inverse of levelLaw: position 0..LEVEL_POS_MAX whose amplitude is a (Q16, 0..LEVEL_UNITY_Q16, the scale of levelLaw)
++// used by the level output of the LFM (setLfm, miscControls.cpp): product of 2 amplitudes, kept in Q16 for the low levels
++int32_t __not_in_flash_func(levelPosQ16)(uint8_t law,int32_t a){
++    if(a<=0){return 0;}
+     const int32_t* t=levelTab[law];
+-    const int32_t  a=(ampl<0x7fff?ampl:0x7fff)<<16;                                     // Q16, as the table
+     if(a>=t[LEVEL_STEPS-1]){return (LEVEL_STEPS-1)<<LEVEL_POS_SHIFT;}                 // unity gain: the top step
+     int32_t lo=0,hi=LEVEL_STEPS-1;                                                      // t[lo] <= a < t[hi]
+     while(hi-lo>1){
+@@ -91,6 +90,13 @@ int32_t __not_in_flash_func(levelPos)(uint8_t law,int32_t ampl){
+     return (lo<<LEVEL_POS_SHIFT)+f;
+ }
+ 
++// inverse of levelLaw: position 0..LEVEL_POS_MAX whose amplitude is ampl (0..0x7fff, amplitude scale of the inputs)
++// used by the ADSR (rcCurvePos): its curve, made for an amplitude, is sent as the position that gives this amplitude
++int32_t __not_in_flash_func(levelPos)(uint8_t law,int32_t ampl){
++    if(ampl<=0){return 0;}
++    return levelPosQ16(law,(ampl<0x7fff?ampl:0x7fff)<<16);                             // Q16, as the table
++}
++
+ void fillAmplIncr(){          // fonctionne avec stepAmpl mini 2 !!!
+ 
+     amplLevel[0]=0;
+diff --git a/sound_level_management.h b/sound_level_management.h
+index 4930f89..4c70cf7 100644
+--- a/sound_level_management.h
++++ b/sound_level_management.h
+@@ -5,6 +5,7 @@
+ void fillAmplIncr();
+ int32_t levelLaw(uint8_t law, int32_t pos);                                          // amplitude, Q16, of a position 0..LEVEL_POS_MAX on a law (LAW_VOL, LAW_FX)
+ int32_t levelPos(uint8_t law, int32_t ampl);                                         // inverse of levelLaw: position of an amplitude 0..0x7fff
++int32_t levelPosQ16(uint8_t law, int32_t a);                                          // inverse of levelLaw: position of an amplitude Q16 (0..LEVEL_UNITY_Q16)
+ void showLevelLaws();                                                                 // prints the dB of every step of the level laws
+ void setVoiceAmplCoders(Voice* v, uint8_t item, uint16_t coder, uint16_t coderAtt);   // load the coders of a wave (item 0..5) or of the voice gain (item 6), then compute the level
+ void setVoiceAmpl(Voice* v, uint8_t item);                                            // compute only, from the stored coders and the stored value of the input
+diff --git a/tests.cpp b/tests.cpp
+index 3c7d2de..e77ad63 100644
+--- a/tests.cpp
++++ b/tests.cpp
+@@ -207,6 +207,7 @@ static bool testStep(uint32_t timeoutMs)                                    // t
+ // so the layout (input-major or lfm-major) is never assumed here.
+ static inline int16_t lfmInId(uint8_t lfm,uint8_t inp){return lfm_ctl_input_id[inp][lfm];}
+ static inline int16_t lfmOutId(uint8_t lfm){return lfm_ctl_output_id[LMUXO][lfm];}
++static inline int16_t lfmLevOutId(uint8_t lfm){return lfm_ctl_output_id[LMUXL][lfm];}    // level output: the gain multiplies amplitudes
+ 
+ void sound3(uint8_t voice,uint8_t vwave,uint16_t coderFreq,uint8_t coderAttF,uint8_t coderAmp,uint8_t coderAmpAtt,
+         uint8_t coderCr,uint8_t crAtt,
+@@ -216,6 +217,9 @@ void sound3(uint8_t voice,uint8_t vwave,uint16_t coderFreq,uint8_t coderAttF,uin
+         int8_t voiceFreqLfo,uint16_t freqLfoFreq
+     )
+ {
++    const uint16_t ampLfoLfmCoder=141;      // LFM input of the tremolo LFO: base (level position ampLfoLfmCoder << CODER_BASE_SHIFT)
++    const uint16_t ampLfoLfmAtt=8;          // and attenuator (tremolo of about 5.4 dB): the 1.5b levels within 0.3 dB (simulations/lfm_out_lev_sim.cpp)
++
+     // config voice
+     vsetup(voice,coderFreq,coderAttF,coderAmp,coderAmpAtt,coderCr,crAtt,vwave);
+ 
+@@ -240,8 +244,8 @@ void sound3(uint8_t voice,uint8_t vwave,uint16_t coderFreq,uint8_t coderAttF,uin
+     }
+ 
+     if(lfm>=0){
+-        // connect lfm0 to voice:wave amp input
+-        obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VSPW+vwave,lfmOutId(lfm));
++        // connect the level output of lfm0 to voice:wave amp input (ADSR x tremolo on the amplitudes, as a VCA)
++        obj_connect(objects_first_input_id[VOICE____]+voice*VOICES_INPUTS_NB+VSPW+vwave,lfmLevOutId(lfm));
+         // connect adsr to lfm0:0 genAmp input
+         uint8_t adsrLfmInput=0;
+         setLfmCoders(lfm,adsrLfmInput,lfmCoder[adsrLfmInput][lfm],MAX_ATT_CODER_VAL);    // plan 54: 70 -> MAX_ATT_CODER_VAL (256): the ADSR position goes through whole
+@@ -250,7 +254,7 @@ void sound3(uint8_t voice,uint8_t vwave,uint16_t coderFreq,uint8_t coderAttF,uin
+             // connect lfo amp to lfm0:1
+             obj_connect(lfmInId(lfm,voiceAmpLfoLfmInput),objects_first_output_id[LFO______]+voiceAmpLfo*LFO_OUTPUTS_NB+LSIN);
+             // config lfo modulation
+-            setLfmCoders(lfm,voiceAmpLfoLfmInput,255,28);                 // plan 54: 120 -> 28: the product acts on a position, a tremolo of about 5.6 dB as before
++            setLfmCoders(lfm,voiceAmpLfoLfmInput,ampLfoLfmCoder,ampLfoLfmAtt);  // level output: the tremolo keeps its depth in dB along the envelope
+         }
+ 
+         if(lfm1>=0){
+@@ -434,7 +438,7 @@ void oldTest()
+         //      lfo5->mux1inp1 coder[1][1]=32563
+         //      mux1->mux0inp1
+         uint8_t adsr=2;
+-        sound3(2,WSIN,calcCoderFreq(880.0f),70,0,151,1,0,adsr,0,0,1,1,1,2,5,coderLfo5_5Hz,5,coderLfo5_5Hz);    // plan 54: level attenuator 30 -> 151 (LFM 0 at full gain): same peak, -29.9 dB
++        sound3(2,WSIN,calcCoderFreq(880.0f),70,0,MAX_CODER_VAL,1,0,adsr,0,0,1,1,1,2,5,coderLfo5_5Hz,5,coderLfo5_5Hz);    // level output of LFM 0: input attenuator wide open (uint8_t: MAX_CODER_VAL), the level is set in the LFM (peak -29.9 dB)
+         asetup(adsr,127,32,16,127);
+     }
+ 

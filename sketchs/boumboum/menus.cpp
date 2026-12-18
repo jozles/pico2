@@ -11,6 +11,7 @@
 #include "leds.h"
 #include "frequences.h"
 #include "miscControls.h"
+#include "adsr.h"
 #include "bb_i2s.h"
 #include "input_tables_management.h"
 #include "sound_level_management.h"
@@ -180,7 +181,7 @@ uint8_t menuLevel=0;                                        // depth of the menu
 
 extern uint16_t genSynthLevelCoder;                         // general level of the synth (sound_level_management.cpp)
 extern uint16_t genSynthLevelAttCoder;
-extern int16_t  genSynthLevel;
+extern int32_t  genSynthLevel;
 
 // sequencer
 // sequencers menu (one line per sequencer):
@@ -885,8 +886,8 @@ void muteLedUpdate()
 // general level of the synth for the title line: coder and dB (" (128)-6dB")
 static void synthLevelStr(char* s,uint8_t len)
 {
-    const int32_t lev=(genSynthLevel>0)?genSynthLevel:1;          // level 0: the dB of the smallest level (-90dB) instead of -inf
-    snprintf(s,len," (%u)%ddB",genSynthLevelCoder,(int)lroundf(20.0f*log10f((float)lev/32768.0f)));
+    const int32_t lev=(genSynthLevel>0)?genSynthLevel:1;          // level 0: the dB of the smallest level (-157dB) instead of -inf
+    snprintf(s,len," (%u)%ddB",genSynthLevelCoder,(int)lroundf(20.0f*log10f((float)lev/(float)LEVEL_UNITY_Q16)));
 }
 
 void title_dsp(const char* title,uint8_t item,uint8_t type,float v0, int32_t v1, int32_t v2){
@@ -1561,7 +1562,7 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
     // general level of the synth: GLCODER and GLCODERATT are active in every menu, at the same place, with a single value (not indexed by the line)
     var[GLCODER-1]=&genSynthLevelCoder;
     var[GLCODERATT-1]=&genSynthLevelAttCoder;
-    maxi[GLCODER]=MAX_CODER_VAL;
+    maxi[GLCODER]=LEVEL_STEPS-1;
     maxi[GLCODERATT]=MAX_ATT_CODER_VAL;
     cTC[GLCODER]=(int16_t)genSynthLevelCoder;           // the coders start from the current values: no jump when entering the menu
     menuCodersReload(object_type,line,var,cTC);         // the coders start from the values of the line: what a previous visit left in cTC is not written back

@@ -213,7 +213,7 @@ static_assert(NB_CORES_USED == 1,
 static uint32_t bbLeds[NBLEDS];                 // read by DMA: must not be on the stack
 static volatile bool bbLedsDirty = false;       // true when bbLeds has changed since the last transfer
 
-// Called from the main loop only: encodes the modified LEDs into bbLeds, never waits
+// Called from the main loop and from adsrHandler (1 kHz interrupt, same core): encodes the modified LEDs into bbLeds, never waits
 bool __not_in_flash_func(setWsLeds)(const uint8_t* leds, uint8_t pos, uint8_t len, const bool* modifs)
 {
     if((pos+len > NBLEDS) || (len==0)){return false;}

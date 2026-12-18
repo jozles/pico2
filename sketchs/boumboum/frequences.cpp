@@ -13,6 +13,7 @@
 #include "input_tables_management.h"
 #include "sound_level_management.h"
 #include "miscControls.h"
+#include "adsr.h"
 #include "leds.h"
 #include "hardware/sync.h"
 
@@ -51,9 +52,13 @@ static int32_t voiceTmp[SAMPLES_PER_BUFFER];                   // mono signal of
 
 extern volatile uint32_t millisCounter;
 
-extern uint16_t amplLevel[];
-extern int16_t  genSynthLevel;                  // general level of the synth (0..0x7fff), defined in sound_level_management.cpp
-extern uint16_t waveLevel[WAVE_LEVEL_STEPS];    // wave amplitude of each step (0..0x7fff), defined in sound_level_management.cpp
+extern int32_t  genSynthLevel;                  // general level of the synth, Q16 (law LAW_VOL), defined in sound_level_management.cpp
+
+#define VOICE_FS         ((1 << 23) - 1)        // full scale of a voice at the output of the filter (y)
+#define SYNTH_FS         INT32_MAX              // full scale of the mix
+#define VOICE_OUT_SHIFT  (FILTER_PRE_SHIFT - FILTER_FRAC + 1)   // y << VOICE_OUT_SHIFT, times the gain Q16 by smmulr: y * 128 at unity gain, as before
+static SoftClip voiceClip;                      // soft clip of every voice, threshold VOICE_CLIP_DB (softClipInit, in sound_tables_init)
+static SoftClip synthClip;                      // soft clip of the mix, after the general level, threshold SYNTH_CLIP_DB
 
 volatile uint32_t i2sUnderruns=0;               // number of times both i2s buffers were free at once: the DMA ran out of data (audible glitch)
 
@@ -193,6 +198,31 @@ static void fillRcPeak()
 }
 
 // initialisation des tableaux pour permettre calcFreq()
+// soft clip: constants of a full scale fs and a threshold thDb (dB below fs)
+static void softClipInit(SoftClip* c,int32_t fs,float thDb)
+{
+    c->fs = fs;
+    c->th = (int32_t)lroundf((float)fs * powf(10.0f, thDb / 20.0f));
+    const uint32_t w  = (uint32_t)(fs - c->th);
+    const uint64_t w4 = 4ull * w;
+    c->w2 = 2u * w;
+    c->sh = (uint8_t)(63 - __builtin_clzll(w4 - 1));                   // 2^sh < 4 w: k stays below 2^32, and e^2 >> sh times k below 2^63
+    c->k  = (uint32_t)llround(ldexp(1.0, c->sh + 32) / (double)w4);    // 2^(sh + 32) / (4 w), computed once
+}
+
+static inline __attribute__((always_inline)) int32_t softClip(int32_t x, const SoftClip& c)
+{
+    const uint32_t a = (x < 0) ? (uint32_t)0 - (uint32_t)x : (uint32_t)x;   // magnitude, also for INT32_MIN
+    if (__builtin_expect(a <= (uint32_t)c.th, 1)) return x;               // below the threshold: no change (nearly always)
+    const uint32_t d = a - (uint32_t)c.th;
+    int32_t out = c.fs;
+    if (d < c.w2) {
+        const uint32_t e = c.w2 - d;                                      // th + d - d^2 / (4 w) = fs - (2 w - d)^2 / (4 w): this form never decreases when x grows, even rounded
+        out = c.fs - (int32_t)((((uint64_t)e * e >> c.sh) * c.k) >> 32);
+    }
+    return (x < 0) ? -out : out;
+}
+
 void sound_tables_init()        
 {  
   printf("sound_tables_init\n");
@@ -202,6 +232,8 @@ void sound_tables_init()
   fillOctFreq();
   fillOctIncr();
   fillAmplIncr();
+  softClipInit(&voiceClip,VOICE_FS,VOICE_CLIP_DB);
+  softClipInit(&synthClip,SYNTH_FS,SYNTH_CLIP_DB);
 }
 
 // **********************  voices ************************
@@ -454,6 +486,13 @@ static inline __attribute__((always_inline)) int32_t ssat29(int32_t x)    // cla
 {
     int32_t r;
     asm("ssat %0, #29, %1" : "=r"(r) : "r"(x));
+    return r;
+}
+
+static inline __attribute__((always_inline)) int32_t qadd(int32_t a, int32_t b)   // a + b limited to the int32 range: one instruction
+{
+    int32_t r;
+    asm("qadd %0, %1, %2" : "=r"(r) : "r"(a), "r"(b));
     return r;
 }
 
@@ -804,10 +843,10 @@ static inline __attribute__((always_inline)) void oscBlock(OscBlock& b)
         if (kWhite || kPink) {
             seed ^= seed << 13;  seed ^= seed >> 17;  seed ^= seed << 5;          // xorshift32: a new random number at every sample, no repetition
             const int32_t white = (int16_t)(seed >> 16);
-            if (kWhite) pre += white * whiAmpl;
+            if (kWhite) pre += smmulr(white * 65536, whiAmpl);           // noise * amplitude (Q16)
             if (kPink) {
                 pink = (alpha * pink + (32768 - alpha) * white) >> 15; // one-pole low-pass of the white noise
-                pre += pink * pnkAmpl;
+                pre += smmulr(pink * 65536, pnkAmpl);
             }
         }
 
@@ -885,19 +924,19 @@ gpio_put(TST_PIN,1);
     int32_t sqrTh = v->sqrTh;                                             // current width: it glides towards sqrThTarget
 
 // wave amplitudes: the current values are stored in basicWaveAmpl[], the targets are written in newBasicWaveAmpl[] by setVoiceAmpl()
-    volatile int16_t* waveAmplSin    = &v->basicWaveAmpl[WSIN];
-    volatile int16_t* newWaveAmplSin = &v->newBasicWaveAmpl[WSIN];
-    volatile int16_t* waveAmplTri    = &v->basicWaveAmpl[WTRI];
-    volatile int16_t* newWaveAmplTri = &v->newBasicWaveAmpl[WTRI];
-    volatile int16_t* waveAmplSaw    = &v->basicWaveAmpl[WSAW];
-    volatile int16_t* newWaveAmplSaw = &v->newBasicWaveAmpl[WSAW];
-    volatile int16_t* waveAmplSqr    = &v->basicWaveAmpl[WSQR];
-    volatile int16_t* newWaveAmplSqr = &v->newBasicWaveAmpl[WSQR];
-    volatile int16_t* waveAmplWhi    = &v->basicWaveAmpl[WHIT];
-    volatile int16_t* newWaveAmplWhi = &v->newBasicWaveAmpl[WHIT];
-    volatile int16_t* waveAmplPnk    = &v->basicWaveAmpl[PONK];
-    volatile int16_t* newWaveAmplPnk = &v->newBasicWaveAmpl[PONK];
-    volatile int16_t* waveAmplGen    = &v->genAmpl;
+    volatile int32_t* waveAmplSin    = &v->basicWaveAmpl[WSIN];
+    volatile int32_t* newWaveAmplSin = &v->newBasicWaveAmpl[WSIN];
+    volatile int32_t* waveAmplTri    = &v->basicWaveAmpl[WTRI];
+    volatile int32_t* newWaveAmplTri = &v->newBasicWaveAmpl[WTRI];
+    volatile int32_t* waveAmplSaw    = &v->basicWaveAmpl[WSAW];
+    volatile int32_t* newWaveAmplSaw = &v->newBasicWaveAmpl[WSAW];
+    volatile int32_t* waveAmplSqr    = &v->basicWaveAmpl[WSQR];
+    volatile int32_t* newWaveAmplSqr = &v->newBasicWaveAmpl[WSQR];
+    volatile int32_t* waveAmplWhi    = &v->basicWaveAmpl[WHIT];
+    volatile int32_t* newWaveAmplWhi = &v->newBasicWaveAmpl[WHIT];
+    volatile int32_t* waveAmplPnk    = &v->basicWaveAmpl[PONK];
+    volatile int32_t* newWaveAmplPnk = &v->newBasicWaveAmpl[PONK];
+    volatile int32_t* waveAmplGen    = &v->genAmpl;
 
 // fast loop computing the sample indices (unrolled x4: the loop overhead is paid once per 4 samples)
     uint32_t phase = v->phase;
@@ -918,18 +957,18 @@ gpio_put(TST_PIN,1);
     const int32_t sqrEnd   = *newWaveAmplSqr, whiEnd   = *newWaveAmplWhi, pnkEnd   = *newWaveAmplPnk;
     const int32_t sinStart = first ? 0 : *waveAmplSin,  triStart = first ? 0 : *waveAmplTri,  sawStart = first ? 0 : *waveAmplSaw;   // first buffer: waves rise from 0 during the first sub-block
     const int32_t sqrStart = first ? sqrEnd : *waveAmplSqr,  whiStart = first ? whiEnd : *waveAmplWhi,  pnkStart = first ? pnkEnd : *waveAmplPnk;
-    int32_t sinAmpl = sinStart << 16, triAmpl = triStart << 16, sawAmpl = sawStart << 16;                  // running amplitudes of the ramped waves, Q16
+    int32_t sinAmpl = sinStart, triAmpl = triStart, sawAmpl = sawStart;                                    // running amplitudes of the ramped waves, Q16
 
     for (uint32_t sb = 0; sb < SAMPLES_PER_BUFFER; sb += RAMP_LEN)        // one pass per sub-block
     {
         const int32_t jb = (int32_t)(sb >> RAMP_SHIFT) + 1;               // sub-block number, 1..SUBBLOCKS
-        // the waves ramp in Q16 (16 fractional bits): even amplitudes of a few units ramp smoothly, evenly over the 4 sub-blocks
-        const int32_t sinNext = first ? (sinEnd << 16) : (sinStart << 16) + (((sinEnd - sinStart) * jb) << (16 - SUBBLOCKS_SHIFT));    // value reached at the end of this sub-block
-        const int32_t triNext = first ? (triEnd << 16) : (triStart << 16) + (((triEnd - triStart) * jb) << (16 - SUBBLOCKS_SHIFT));    // (first buffer: the target already at the end of sub-block 1)
-        const int32_t sawNext = first ? (sawEnd << 16) : (sawStart << 16) + (((sawEnd - sawStart) * jb) << (16 - SUBBLOCKS_SHIFT));
-        const int32_t sqrNow  = sqrStart + ((sqrEnd - sqrStart) * jb) / (int32_t)SUBBLOCKS;     // value used during this sub-block
-        const int32_t whiNow  = whiStart + ((whiEnd - whiStart) * jb) / (int32_t)SUBBLOCKS;
-        const int32_t pnkNow  = pnkStart + ((pnkEnd - pnkStart) * jb) / (int32_t)SUBBLOCKS;
+        // the amplitudes are Q16 (16 fractional bits): even the lowest steps ramp smoothly, evenly over the 4 sub-blocks (64-bit product: no overflow)
+        const int32_t sinNext = first ? sinEnd : sinStart + (int32_t)(((int64_t)(sinEnd - sinStart) * jb) >> SUBBLOCKS_SHIFT);    // value reached at the end of this sub-block
+        const int32_t triNext = first ? triEnd : triStart + (int32_t)(((int64_t)(triEnd - triStart) * jb) >> SUBBLOCKS_SHIFT);    // (first buffer: the target already at the end of sub-block 1)
+        const int32_t sawNext = first ? sawEnd : sawStart + (int32_t)(((int64_t)(sawEnd - sawStart) * jb) >> SUBBLOCKS_SHIFT);
+        const int32_t sqrNow  = sqrStart + (int32_t)(((int64_t)(sqrEnd - sqrStart) * jb) >> SUBBLOCKS_SHIFT);   // value used during this sub-block, Q16
+        const int32_t whiNow  = whiStart + (int32_t)(((int64_t)(whiEnd - whiStart) * jb) >> SUBBLOCKS_SHIFT);
+        const int32_t pnkNow  = pnkStart + (int32_t)(((int64_t)(pnkEnd - pnkStart) * jb) >> SUBBLOCKS_SHIFT);
 
         // per-sample ramps
         const int32_t sinInc = (sinNext - sinAmpl) >> RAMP_SHIFT;         // step per sample, Q16
@@ -958,8 +997,8 @@ gpio_put(TST_PIN,1);
             const float   sqrD = (float)sqrTh * (1.0f / 2048.0f);
             const float   sqrK = 32767.0f / ((sqrD > 0.5f) ? sqrD : (1.0f - sqrD));
             b.sqrTh  = (uint32_t)sqrTh;
-            b.sqrAHi =  (int32_t)((1.0f - sqrD) * sqrK) * sqrNow;         // zero-mean levels, multiplied by the amplitude once per sub-block
-            b.sqrALo = -(int32_t)(sqrD * sqrK) * sqrNow;
+            b.sqrAHi =  smmulr((int32_t)((1.0f - sqrD) * sqrK) * 65536, sqrNow);    // zero-mean levels, multiplied by the amplitude (Q16) once per sub-block
+            b.sqrALo = -smmulr((int32_t)(sqrD * sqrK) * 65536, sqrNow);
         }
         b.whiAmpl = whiNow;  b.pnkAmpl = pnkNow;
         b.seed = nSeed;  b.pink = pink_state_loc;
@@ -982,14 +1021,10 @@ gpio_put(TST_PIN,1);
     const int32_t attInc = (levEnd - levFrom) << (22 - GEN_RAMP_SHIFT);   // per-sample step, Q22
     int32_t       attAcc = levFrom << 22;                                 // 256 << 22 = 2^30: unity gain fits in a signed 32-bit word
 
-    const int32_t genEnd   = *waveAmplGen;                                // voice gain: ramps from its value at the end of the previous buffer
+    const int32_t genEnd   = *waveAmplGen;                                // voice gain, Q16: ramps from its value at the end of the previous buffer
     const int32_t genFrom  = first ? genEnd : genLast[voiceNum];
-    const int32_t genInc   = genEnd - genFrom;
-    int32_t       genAcc   = genFrom << GEN_RAMP_SHIFT;
-
-    // output limiter: y * 128 * gen must stay below 2^31, otherwise the product wraps around and gives loud noise ; y is clipped instead
-    const int32_t genMax = (genEnd > genFrom) ? genEnd : genFrom;
-    const int32_t yMax   = (genMax > 2) ? (0x7fffffff / (128 * genMax)) : 8388607;      // never more than 2^23 - 1 (a full-scale voice)
+    const int32_t genInc   = (genEnd - genFrom) >> GEN_RAMP_SHIFT;        // per sample (the last sample stays within 2^GEN_RAMP_SHIFT Q16 units of genEnd)
+    int32_t       genAcc   = genFrom;
 
     // echo and reverb sends: levels read once per buffer, 4 steps per buffer from their value at the end of the previous buffer
     // a voice sends only if its send level and its gain are not 0: a silent voice does not keep the effects running
@@ -1021,16 +1056,14 @@ gpio_put(TST_PIN,1);
         for (uint32_t i = sb; i < sb + RAMP_LEN; i += 2) {                // section 2 (resonant), voice gain, mix into the output (left = right), sends: two samples per pass
             int32_t o[2];
             for (uint32_t k = 0; k < 2; k++) {
-                int32_t y = filterSectionLim(s2, s3, voiceTmp[i + k], c[3], c[4], c[5]);
-                if (y >  yMax) y =  yMax;                                 // clip: never more than a full-scale voice, and no overflow in the gain product
-                if (y < -yMax) y = -yMax;
+                const int32_t y = softClip(filterSectionLim(s2, s3, voiceTmp[i + k], c[3], c[4], c[5]), voiceClip);   // never more than a full-scale voice: the gain product cannot overflow
                 genAcc += genInc;
-                o[k] = (y * (1 << (FILTER_PRE_SHIFT - FILTER_FRAC))) * (genAcc >> GEN_RAMP_SHIFT);
+                o[k] = smmulr(y << VOICE_OUT_SHIFT, genAcc);                  // y * 128 * gain (unity: LEVEL_UNITY_Q16)
 #ifdef TEST_REVERB
-                if (!testDryMute) { vb[0] += o[k]; vb[1] += o[k]; }
+                if (!testDryMute) { vb[0] = qadd(vb[0], o[k]); vb[1] = qadd(vb[1], o[k]); }
 #else
-                vb[0] += o[k];
-                vb[1] += o[k];
+                vb[0] = qadd(vb[0], o[k]);                                    // limited sums: beyond full scale the mix stays at the limit instead of jumping to the opposite one
+                vb[1] = qadd(vb[1], o[k]);
 #endif
                 vb += 2;
             }
@@ -1143,7 +1176,7 @@ void envLogDump()                                       // call it from the main
 
 // ---- general level of the synth (setSynthLevel, sound_level_management.cpp): applied to the whole mix, after the echo and the reverb ----
 // one pass over the buffer ; the level ramps over the buffer, from the value reached at the end of the previous buffer to genSynthLevel: no step, no click
-// the level never exceeds 0x7fff / 32768 (less than 1): the product cannot overflow, no limiter is needed
+// the level never exceeds LEVEL_UNITY_Q16 (less than 1): the product cannot overflow ; then the soft clip of the mix (SYNTH_CLIP_DB)
 // left = right everywhere in the mix (voices, echo, reverb): one product per pair of samples, copied to both channels (to change if the mix becomes stereo)
 
 static int32_t synthLevelLast = -1;                     // level reached at the end of the previous buffer (-1: first buffer, no ramp)
@@ -1163,12 +1196,12 @@ static void __not_in_flash_func(synthLevelApply)(int32_t* vBuffer)
     const int32_t levFrom = (synthLevelLast < 0) ? levEnd : synthLevelLast;
     synthLevelLast = levEnd;
 
-    const int32_t levInc = levEnd - levFrom;                                    // per sample, on the scale of levAcc
-    int32_t       levAcc = levFrom << GEN_RAMP_SHIFT;                           // level << 9: reaches levEnd << 9 at the last sample
+    const int32_t levInc = (levEnd - levFrom) >> GEN_RAMP_SHIFT;                // per sample, Q16
+    int32_t       levAcc = levFrom;
     int32_t*      vb     = vBuffer;
     for (uint32_t i = 0; i < SAMPLES_PER_BUFFER; i++) {
         levAcc += levInc;
-        const int32_t y = smmulr(vb[0], levAcc << (16 - GEN_RAMP_SHIFT)) << 1;  // vb * level / 32768: smmulr gives vb * (level << 16) / 2^32, hence the << 1
+        const int32_t y = softClip(smmulr(vb[0], levAcc) << 1, synthClip);     // vb * level / 32768: smmulr gives vb * (level Q16) / 2^32, hence the << 1
         vb[0] = y;
         vb[1] = y;
         vb += 2;

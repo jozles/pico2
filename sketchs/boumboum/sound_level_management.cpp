@@ -2,6 +2,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "pico/stdlib.h"
 #include "hardware/dma.h"
 #include "frequences.h"
@@ -11,18 +12,19 @@
 #include "sound_level_management.h"
 #include "hardware/sync.h"
 
+#define LEVEL_POS_DIV_SHIFT  (32 - 1 - LEVEL_POS_SHIFT)     // levelPosQ16: the numerator << LEVEL_POS_SHIFT must fit in 31 bits
+
 extern Voice voices[MAX_VOICES];
 extern int16_t ctl_input_val[TOTAL_INPUTS_ID_REAL];
 
-int16_t  genSynthLevel=GL_CODER_INIT<<CODER_BASE_SHIFT;  // general level of the synth, 0..0x7fff: computed by setSynthLevel, read once per buffer by fillVoiceBuffer
-uint16_t genSynthLevelCoder=GL_CODER_INIT;                // general level coder (GLCODER), 0..MAX_CODER_VAL
+int32_t  genSynthLevel=LEVEL_UNITY_Q16;                    // general level of the synth, Q16 (law LAW_VOL): computed by setSynthLevel, read once per buffer by fillVoiceBuffer
+uint16_t genSynthLevelCoder=GL_CODER_INIT;                // general level coder (GLCODER), 0..LEVEL_STEPS-1
 uint16_t genSynthLevelAttCoder=0;                         // attenuator of the general level input (GLCODERATT), 0..MAX_ATT_CODER_VAL
 
 uint8_t stepAmpl=MAX_16B_LINEAR_VALUE/16;     // number of steps per 3 dB
-uint16_t amplLevel[MAX_16B_LINEAR_VALUE];     // old law, 3 dB steps: voice gain (an integer multiplier: 1 at step 1) and any other user of the table
-uint16_t waveLevel[WAVE_LEVEL_STEPS];         // new law of the wave amplitudes: WAVE_LEVEL_STEPS fine steps over AMPL_RANGE_DB
+uint16_t amplLevel[MAX_16B_LINEAR_VALUE];     // old law, 3 dB steps: still used by the ADSR sustain (to replace with the ADSR work)
 
-#define AMPL_RANGE_DB   69.0f                 // range of the wave coders: step 1 is AMPL_RANGE_DB below the top step (0x7fff); lower it if step 1 is too quiet
+static int32_t levelTab[LEVEL_LAWS_NB][LEVEL_STEPS+1];   // amplitude of every step of every law, Q16 ; one more entry (= the top step) for the interpolation above the top step
 
 
 // *************************** tables *******************************
@@ -32,11 +34,71 @@ void showAmplIncr(){
   for(uint8_t i=0;i<MAX_16B_LINEAR_VALUE;i++){
       printf("%d %d\n",i,amplLevel[i]);
   }
-  printf("  niveaux des ondes (%d pas sur %.0f dB)\n",WAVE_LEVEL_STEPS,AMPL_RANGE_DB);
-  for(uint8_t i=0;i<WAVE_LEVEL_STEPS;i++){
-      printf("%d %d\n",i,waveLevel[i]);
-  }
   printf("\n");
+}
+
+void showLevelLaws(){                                                                   // dB of every step of the level laws (TEST_SYNTH_LEVEL)
+  static const char* lawNames[LEVEL_LAWS_NB]={"VOL","FX"};
+  for(uint8_t law=0;law<LEVEL_LAWS_NB;law++){
+      printf("  law %s: step Q16 dB\n",lawNames[law]);
+      for(uint8_t k=0;k<LEVEL_STEPS;k++){
+          const int32_t a=levelTab[law][k];
+          const float   db=(a>0)?20.0f*log10f((float)a/(float)LEVEL_UNITY_Q16):-999.0f;
+          const int     dbx100=(int)lroundf(db*100.0f);                                  // no float printf: it needs a lot of stack
+          printf("  %2u %10ld %s%d.%02d\n",k,(long)a,(dbx100<0)?"-":"",abs(dbx100)/100,abs(dbx100)%100);
+      }
+  }
+}
+
+// dB of step k (1..LEVEL_STEPS-1) of a law: cubic (Hermite) curve from -rangeDb at step 1 to 0 dB at the top step,
+// whose slope gives a first step of lowDb and a last step of highDb (slopes in dB per step)
+static float levelDb(uint8_t k,float rangeDb,float lowDb,float highDb){
+    const float n=(float)(LEVEL_STEPS-2);                                               // steps from step 1 to the top step
+    const float x=(float)(k-1)/n;                                                       // 0 at step 1, 1 at the top step
+    const float x2=x*x, x3=x2*x;
+    return -rangeDb*(2.0f*x3-3.0f*x2+1.0f)+lowDb*n*(x3-2.0f*x2+x)+highDb*n*(x3-x2);
+}
+
+static void fillLevelTab(int32_t* t,float rangeDb,float lowDb,float highDb){
+    t[0]=0;                                                                             // step 0: off
+    for(uint8_t k=1;k<LEVEL_STEPS-1;k++){
+        t[k]=(int32_t)lroundf((float)LEVEL_UNITY_Q16*powf(10.0f,levelDb(k,rangeDb,lowDb,highDb)/20.0f));
+    }
+    t[LEVEL_STEPS-1]=t[LEVEL_STEPS]=LEVEL_UNITY_Q16;                                    // top step: unity gain, exactly
+}
+
+// amplitude (Q16) of a position 0..LEVEL_POS_MAX: linear interpolation between two steps of the law
+int32_t __not_in_flash_func(levelLaw)(uint8_t law,int32_t pos){
+    if(pos<=0){return 0;}
+    if(pos>LEVEL_POS_MAX){pos=LEVEL_POS_MAX;}
+    const int32_t* t=levelTab[law];
+    const int32_t  i=pos>>LEVEL_POS_SHIFT;
+    const int32_t  f=pos&((1<<LEVEL_POS_SHIFT)-1);
+    return t[i]+(int32_t)(((int64_t)(t[i+1]-t[i])*f)>>LEVEL_POS_SHIFT);
+}
+
+// inverse of levelLaw: position 0..LEVEL_POS_MAX whose amplitude is a (Q16, 0..LEVEL_UNITY_Q16, the scale of levelLaw)
+// used by the level output of the LFM (setLfm, miscControls.cpp): product of 2 amplitudes, kept in Q16 for the low levels
+int32_t __not_in_flash_func(levelPosQ16)(uint8_t law,int32_t a){
+    if(a<=0){return 0;}
+    const int32_t* t=levelTab[law];
+    if(a>=t[LEVEL_STEPS-1]){return (LEVEL_STEPS-1)<<LEVEL_POS_SHIFT;}                 // unity gain: the top step
+    int32_t lo=0,hi=LEVEL_STEPS-1;                                                      // t[lo] <= a < t[hi]
+    while(hi-lo>1){
+        const int32_t m=(lo+hi)>>1;
+        if(t[m]<=a){lo=m;}else{hi=m;}
+    }
+    const uint32_t num=(uint32_t)(a-t[lo]), den=(uint32_t)(t[hi]-t[lo]);
+    const int      sh=(den>>LEVEL_POS_DIV_SHIFT)?(32-__builtin_clz(den>>LEVEL_POS_DIV_SHIFT)):0;   // both scaled down: num << LEVEL_POS_SHIFT fits in 32 bits
+    const int32_t  f=(int32_t)(((num>>sh)<<LEVEL_POS_SHIFT)/(den>>sh));               // position inside the step, 0..511: hardware 32-bit division
+    return (lo<<LEVEL_POS_SHIFT)+f;
+}
+
+// inverse of levelLaw: position 0..LEVEL_POS_MAX whose amplitude is ampl (0..0x7fff, amplitude scale of the inputs)
+// used by the ADSR (rcCurvePos): its curve, made for an amplitude, is sent as the position that gives this amplitude
+int32_t __not_in_flash_func(levelPos)(uint8_t law,int32_t ampl){
+    if(ampl<=0){return 0;}
+    return levelPosQ16(law,(ampl<0x7fff?ampl:0x7fff)<<16);                             // Q16, as the table
 }
 
 void fillAmplIncr(){          // fonctionne avec stepAmpl mini 2 !!!
@@ -53,13 +115,8 @@ void fillAmplIncr(){          // fonctionne avec stepAmpl mini 2 !!!
 
     assert(amplLevel[MAX_16B_LINEAR_VALUE-1] <= 32767);
 
-    waveLevel[0]=0;                                                                                 // wave amplitudes: finer steps, and a range that stays audible down to step 1
-    for(uint8_t k=1;k<WAVE_LEVEL_STEPS;k++){
-        const float db=-AMPL_RANGE_DB*(float)(WAVE_LEVEL_STEPS-1-k)/(float)(WAVE_LEVEL_STEPS-2);    // 0 dB at the top step, -AMPL_RANGE_DB at step 1
-        waveLevel[k]=(uint16_t)roundf(32767.0f*powf(10.0f,db/20.0f));
-    }
-
-    assert(waveLevel[WAVE_LEVEL_STEPS-1] <= 32767);
+    fillLevelTab(levelTab[LAW_VOL],VOL_RANGE_DB,VOL_STEP_LOW_DB,VOL_STEP_HIGH_DB);   // waves, voice gain, general level
+    fillLevelTab(levelTab[LAW_FX],FX_RANGE_DB,FX_STEP_LOW_DB,FX_STEP_HIGH_DB);        // echo and reverb sends and returns
   //showAmplIncr();
 }
 // ***************** glide of the level set by the coder *****************
@@ -74,7 +131,7 @@ void fillAmplIncr(){          // fonctionne avec stepAmpl mini 2 !!!
 
 static int32_t  glideS1[MAX_VOICES][BASIC_WAVES_NB+1];        // Q16, first pole
 static int32_t  glideS2[MAX_VOICES][BASIC_WAVES_NB+1];        // Q16, second pole
-static int16_t  glideBase[MAX_VOICES][BASIC_WAVES_NB+1];      // smoothed level used by setVoiceAmpl()
+static int16_t  glideBase[MAX_VOICES][BASIC_WAVES_NB+1];      // smoothed position used by setVoiceAmpl() (the glide works on the positions: even steps in dB)
 static bool     glideEnabled=false;
 static uint16_t glideTicks=0;
 #define GLIDE_HALF_Q16  (1<<15)                               // half a level unit in Q16: rounding, and end of the glide
@@ -90,10 +147,9 @@ uint16_t voiceAmplAtt(const Voice* v,uint8_t item){                             
     return (item==BASIC_WAVES_NB)?(uint16_t)v->coderGenAmplAtt:(uint16_t)v->coderWaveAmplAtt[item];
 }
 
-static inline int32_t levelOf(const Voice* v,uint8_t item){                             // level given by the coder: a wave (fine law) or the voice gain (3 dB law)
+static inline int32_t levelOf(const Voice* v,uint8_t item){                             // position given by the coder of a wave or of the voice gain (0..LEVEL_POS_MAX)
     const uint16_t c=voiceAmplCoder(v,item);
-    if(item==BASIC_WAVES_NB){return amplLevel[(c<MAX_16B_LINEAR_VALUE)?c:(MAX_16B_LINEAR_VALUE-1)];}
-    return waveLevel[(c<WAVE_LEVEL_STEPS)?c:(WAVE_LEVEL_STEPS-1)];
+    return (int32_t)((c<LEVEL_STEPS)?c:(LEVEL_STEPS-1))<<LEVEL_POS_SHIFT;
 }
 
 static inline int32_t baseLevel(const Voice* v,uint8_t item){
@@ -128,16 +184,18 @@ void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){                  
 }*/
 
 // compute: the target level of a wave (item 0..5) or of the voice gain (item 6), from the stored coders and the stored value of its input
+// the input is added to the position of the coder (shift 0), then the law LAW_VOL gives the amplitude, Q16
 void __not_in_flash_func(setVoiceAmpl)(Voice* v,uint8_t item){                          // fitted for waves & genAmpl gain control !!
 
-    const int32_t amplMax=32767;                                                        // waves and genAmpl are both int16_t (0..0x7fff)
     const int16_t valeur=ctl_input_val[v->voice_ctl_input_id[VSPW+item]];               // the amplitude inputs are laid out from VSPW on: VSPW + wave number (6 = gain)
 
     if(item==BASIC_WAVES_NB){                                                           // gain of the voice
-        v->genAmpl=(int16_t)ctlCombine(baseLevel(v,item),v->coderGenAmplAtt,valeur,0,0,amplMax);                   // shift 0: the input is added as a linear amplitude
+        const int32_t pos=ctlCombine(baseLevel(v,item),v->coderGenAmplAtt,valeur,0,0,LEVEL_POS_MAX);
+        v->genAmpl=levelLaw(LAW_VOL,pos);
     }
     else if(item<BASIC_WAVES_NB){                                                       // waves
-        v->newBasicWaveAmpl[item]=(int16_t)ctlCombine(baseLevel(v,item),v->coderWaveAmplAtt[item],valeur,0,0,amplMax);
+        const int32_t pos=ctlCombine(baseLevel(v,item),v->coderWaveAmplAtt[item],valeur,0,0,LEVEL_POS_MAX);
+        v->newBasicWaveAmpl[item]=levelLaw(LAW_VOL,pos);
     }
 }
 
@@ -249,15 +307,17 @@ void __not_in_flash_func(ampGlideTick)(){                                       
 }
 
 // ***************** general level of the synth *****************
-// coders GLCODER (level, 0..MAX_CODER_VAL) and GLCODERATT (attenuator of the level input): active in every menu, always at the same place
-// genSynthLevel (0..0x7fff) multiplies the whole mix (voices, echo and reverb) at the end of fillVoiceBuffer, with a ramp over the buffer
-// linear law for now (the input shaping module will come later) ; there is no general level input yet: its value is taken as 0
+// coders GLCODER (level, 0..LEVEL_STEPS-1) and GLCODERATT (attenuator of the level input): active in every menu, always at the same place
+// genSynthLevel (Q16, law LAW_VOL) multiplies the whole mix (voices, echo and reverb) at the end of fillVoiceBuffer, with a ramp over the buffer
+// there is no general level input yet: its value is taken as 0
 
 // compute only: the general level, from the stored coders
 void __not_in_flash_func(setSynthLevel)()
 {
     const int16_t input=0;                                                              // no general level input yet
-    genSynthLevel=(int16_t)ctlCombine((int32_t)genSynthLevelCoder<<CODER_BASE_SHIFT,genSynthLevelAttCoder,input,0,0,0x7fff);   // shift 0: the input is added as a linear level
+    const int32_t c=(genSynthLevelCoder<LEVEL_STEPS)?genSynthLevelCoder:(LEVEL_STEPS-1);
+    const int32_t pos=ctlCombine(c<<LEVEL_POS_SHIFT,genSynthLevelAttCoder,input,0,0,LEVEL_POS_MAX);   // the input is added to the position
+    genSynthLevel=levelLaw(LAW_VOL,pos);
 }
 
 // load the coders of the general level, then compute it

@@ -4,6 +4,7 @@
 #include "const.h"
 #include "frequences.h"
 #include "miscControls.h"
+#include "adsr.h"
 #include "sequencer.h"
 #include "input_tables_management.h"
 #include "sound_level_management.h"
@@ -84,7 +85,7 @@ extern int16_t   echo_ctl_input_id[ECHO_INPUTS_NB][MAX_ECHO];
 //      le coder et l'entrée sont linéaires (fréquences : 768 pas par octave, décalage d'entrée 3) ; la somme est convertie à la fin de setxxxxyyyy
 //      en un pas de lecture de table (vitesse de lecture), table lue dans le handler de l'objet (lfosHandler, adsrHandler, fillVoices etc) à sa propre fréquence d'échantillonnage
 // Cas des amplitudes
-//      le coder est d'abord converti par sa table de niveaux (waveLevel, amplLevel), puis l'entrée atténuée s'y ajoute en linéaire (décalage 0)
+//      le coder est d'abord converti en position (coder << LEVEL_POS_SHIFT), l'entrée atténuée s'y ajoute (décalage 0), puis levelLaw donne l'amplitude Q16 (lois LAW_VOL, LAW_FX)
 //
 // il y a 2 types de sorties :
 //      les signaux audio

@@ -1,0 +1,2 @@
+law LAW_VOL: 32-bit division vs 64-bit: at most 1 position(s) of difference over 22138332 amplitudes (1 step = 512 positions)
+law LAW_FX: 32-bit division vs 64-bit: at most 1 position(s) of difference over 22138332 amplitudes (1 step = 512 positions)

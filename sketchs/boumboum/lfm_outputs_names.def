@@ -1,0 +1,4 @@
+/* outputs names for lfmux */
+
+    X(LMUXO,"OUT")      // the gain multiplies the mix (frequencies, duty cycles, cutoffs...)
+    X(LMUXL,"LEV")      // level output: the gain multiplies amplitudes (law LAW_VOL), for the level inputs

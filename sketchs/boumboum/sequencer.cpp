@@ -160,7 +160,7 @@ static inline void seqCounterOuts(uint8_t seq)
     const bool idle=(seqCount[seq]==SEQ_CNT_IDLE);
     seqOut(seq,SEQ_OUT_MISC(SEQ_COUNTER_RESET),(!idle && seqCount[seq]==0)?0x7fff:0);
     seqOut(seq,SEQ_OUT_MISC(SEQ_COUNTER),idle?0:(int16_t)(seqStep[seq]<<(15-SEQ_STEP_SHIFT)));
-    seqLedsDirty[seq]=true;                                                 // LEDs drawn again by the main loop (seqPoll): setWsLeds is not for the interrupts
+    seqLedsDirty[seq]=true;                                                 // LEDs drawn again by the main loop (seqPoll): less work in the interrupt
 }
 
 // back to the start of the course of the mode: the next clock plays its first step
