@@ -21,13 +21,12 @@
 #define ADSR_DEC_SHIFT  8
 #define ADSR_SUS_SHIFT  8
 #define ADSR_REL_SHIFT  8
-#define ADSR_LEV_SHIFT  10      // level: 32 steps (the old shift of 3 was far too large for this scale)
+#define ADSR_LEV_STAGE_SHIFT 15 // sustain level: levelLaw (Q16, unity 0x7fff << 16) >> 15 gives the 0..65534 scale of the stages
 #define ADSR_RETRIGGER_FROM_LEVEL 1     // 1: a trigger that comes during a cycle starts the attack from the level reached (no sudden drop, no click) ; 0: always from 0
 
 /* *******  extern  ******** */
 
 extern volatile uint32_t millisCounter;
-extern uint16_t         amplLevel[];
 extern int16_t          ctl_input_val[TOTAL_INPUTS_ID_REAL];
 extern int16_t          ctl_output_id_chain[];
 extern const uint32_t   yTableQ16[];                    // duration curve, shared with the echo and the reverb (miscControls.cpp)
@@ -44,7 +43,7 @@ uint16_t adsrCoderDecAtt[MAX_ADSR];
 uint16_t adsrCoderSusAtt[MAX_ADSR];
 uint16_t adsrCoderRelAtt[MAX_ADSR];
 uint16_t adsrCoderLevAtt[MAX_ADSR];
-uint8_t  adsrLev[MAX_ADSR];                                 // effective sustain level index (coder + modulation), 0..ADSR_MAX_LEVEL_CODERS
+uint32_t adsrLev[MAX_ADSR];                                 // sustain level on the 0..65534 scale of the stages (coder + modulation, law LAW_VOL), computed by setAdsrLev
 uint8_t  adsrStatus[MAX_ADSR];
 uint32_t adsrDurAtt[MAX_ADSR];
 uint32_t adsrDurDec[MAX_ADSR];
@@ -55,6 +54,7 @@ uint8_t  adsrLeds[MAX_ADSR];
 bool     adsrLedsMask[MAX_ADSR];
 int16_t  adsr_ctl_input_id[MAX_ADSR][ADSR_INPUTS_NB];
 int16_t  adsr_ctl_output_id[MAX_ADSR][ADSR_OUTPUTS_NB];
+static int16_t  adsrGateLast[MAX_ADSR];                    // gate of the previous tick, linked or not (ADSR_GATE is sent only when it changes)
 
 int32_t  adsrScopeBufReal[MAX_ADSR*ADSR_SCOPE_BUFFER_LEN];  // real values
 uint16_t adsrScopeBufPtr[MAX_ADSR];
@@ -78,6 +78,7 @@ void adsrInit()                     // (the input and output ids are set in init
         adsrLedsMask[a]=true;
         adsrStatus[a]=ADSR_OFF;
         adsrCurrEch[a]=0;
+        adsrGateLast[a]=0;                  // off: gate low, as the inputs at start-up
         adsrScopeBufPtr[a]=0;
 
     }
@@ -184,10 +185,13 @@ void __not_in_flash_func(setAdsrDurCoders)(uint8_t adsr,uint8_t adsrStage,uint16
     restore_interrupts(irq);
 }
 
-// compute: the sustain level index (0..ADSR_MAX_LEVEL_CODERS), from the stored coders and the stored value of the level input
+// compute: the sustain level, from the stored coders and the stored value of the level input:
+// position (coder << LEVEL_POS_SHIFT + attenuated input, as the other level inputs), then the law LAW_VOL, on the 0..65534 scale of the stages
 void __not_in_flash_func(setAdsrLev)(uint8_t adsr)
 {
-    adsrLev[adsr]=(uint8_t)ctlCombine(adsrCoderLev[adsr],adsrCoderLevAtt[adsr],ctl_input_val[adsr_ctl_input_id[adsr][LEVE]],ADSR_LEV_SHIFT,0,ADSR_MAX_LEVEL_CODERS);
+    const int32_t coder=(adsrCoderLev[adsr]>ADSR_MAX_LEVEL_CODERS)?ADSR_MAX_LEVEL_CODERS:adsrCoderLev[adsr];
+    const int32_t pos=ctlCombine(coder<<LEVEL_POS_SHIFT,adsrCoderLevAtt[adsr],ctl_input_val[adsr_ctl_input_id[adsr][LEVE]],0,0,LEVEL_POS_MAX);
+    adsrLev[adsr]=(uint32_t)levelLaw(LAW_VOL,pos)>>ADSR_LEV_STAGE_SHIFT;
 }
 
 void __not_in_flash_func(setAdsrLevCoders)(uint8_t adsr,uint16_t coder,uint16_t coderAtt)
@@ -246,7 +250,7 @@ void __not_in_flash_func(adsrHandler)()
             if (__builtin_expect(*as != ADSR_OFF, 0)) {
 
                 bol=0x7fff;
-                const uint32_t lev=(uint32_t)amplLevel[adsrLev[a]]<<1;   // the stages work on the 0..65535 scale (halved once, at the end of the stages): the level must be on this scale too
+                const uint32_t lev=adsrLev[a];          // the stages work on the 0..65535 scale (halved once, at the end of the stages): setAdsrLev gives the level on this scale
                 uint32_t* ce=&adsrCurrEch[a];            
                 uint32_t  cx=*ce>>16;   // previous currEch
                 bool ledChge=false;
@@ -326,9 +330,11 @@ void __not_in_flash_func(adsrHandler)()
         
             if(__builtin_expect(*ap>=ADSR_SCOPE_BUFFER_LEN,0)){*ap=0;adsrScopeDisp[a]=true;}
         
-            // update connected bool inputs
+            // update connected bool inputs: only when the gate changes (an input linked meanwhile gets it at the next change)
             int16_t in_bool_id=ctl_output_id_chain[adsr_ctl_output_id[a][ADSR_GATE]];
-            if (__builtin_expect(in_bool_id != NO_LINK, 0)){
+            const bool gateChange=(bol != adsrGateLast[a]);
+            adsrGateLast[a]=bol;            // kept even when nothing is linked: a new link gets the gate at the next change, not at once
+            if (__builtin_expect(in_bool_id != NO_LINK && gateChange, 0)){
                 update_inputs(in_bool_id,bol);
 #ifdef TEST_IRQ_PROF
                 pflags|=ADSR_PROF_GATE;

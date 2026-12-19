@@ -21,21 +21,11 @@ int32_t  genSynthLevel=LEVEL_UNITY_Q16;                    // general level of t
 uint16_t genSynthLevelCoder=GL_CODER_INIT;                // general level coder (GLCODER), 0..LEVEL_STEPS-1
 uint16_t genSynthLevelAttCoder=0;                         // attenuator of the general level input (GLCODERATT), 0..MAX_ATT_CODER_VAL
 
-uint8_t stepAmpl=MAX_16B_LINEAR_VALUE/16;     // number of steps per 3 dB
-uint16_t amplLevel[MAX_16B_LINEAR_VALUE];     // old law, 3 dB steps: still used by the ADSR sustain (to replace with the ADSR work)
 
 static int32_t levelTab[LEVEL_LAWS_NB][LEVEL_STEPS+1];   // amplitude of every step of every law, Q16 ; one more entry (= the top step) for the interpolation above the top step
 
 
 // *************************** tables *******************************
-
-void showAmplIncr(){
-  printf("  intervalles d'amplitude (gain, loi a 3 dB)\n");
-  for(uint8_t i=0;i<MAX_16B_LINEAR_VALUE;i++){
-      printf("%d %d\n",i,amplLevel[i]);
-  }
-  printf("\n");
-}
 
 void showLevelLaws(){                                                                   // dB of every step of the level laws (TEST_SYNTH_LEVEL)
   static const char* lawNames[LEVEL_LAWS_NB]={"VOL","FX"};
@@ -101,23 +91,9 @@ int32_t __not_in_flash_func(levelPos)(uint8_t law,int32_t ampl){
     return levelPosQ16(law,(ampl<0x7fff?ampl:0x7fff)<<16);                             // Q16, as the table
 }
 
-void fillAmplIncr(){          // fonctionne avec stepAmpl mini 2 !!!
-
-    amplLevel[0]=0;
-
-    uint8_t j=1;
-    uint8_t i=1;
-    while(i<MAX_16B_LINEAR_VALUE){
-        amplLevel[i]=(uint16_t)roundf(32767.0f*powf(2.0f,(float)(i-(MAX_16B_LINEAR_VALUE-1))/stepAmpl));   // top step = 0x7fff, 3 dB steps below
-        j++;if(j>=stepAmpl){j=0;}
-        i++;     
-    }
-
-    assert(amplLevel[MAX_16B_LINEAR_VALUE-1] <= 32767);
-
+void fillAmplIncr(){                                                                    // tables of the level laws (old name kept: it also filled the old 3 dB table amplLevel)
     fillLevelTab(levelTab[LAW_VOL],VOL_RANGE_DB,VOL_STEP_LOW_DB,VOL_STEP_HIGH_DB);   // waves, voice gain, general level
     fillLevelTab(levelTab[LAW_FX],FX_RANGE_DB,FX_STEP_LOW_DB,FX_STEP_HIGH_DB);        // echo and reverb sends and returns
-  //showAmplIncr();
 }
 // ***************** glide of the level set by the coder *****************
 // A coder step is a sudden jump of the level: even with the 11.6 ms ramp of the renderer it leaves a faint crackle on a pure tone.

@@ -173,7 +173,7 @@ void asetup(uint8_t adsr,uint8_t att,uint8_t dec, uint8_t sus,uint8_t rel, uint8
 
 void asetup(uint8_t adsr,uint8_t att,uint8_t dec, uint8_t sus,uint8_t rel)
 {
-    asetup(adsr,att,dec,sus,rel,31);
+    asetup(adsr,att,dec,sus,rel,ADSR_MAX_LEVEL_CODERS);
 }
 
 // ================= steps of the tests =====================
@@ -481,7 +481,7 @@ void oldTest()
 
         // adsr
         uint8_t adsr=4;
-        asetup(adsr,0,40,0,76,20);
+        asetup(adsr,0,40,0,76,35);        // sustain 35 (-32.8 dB, law LAW_VOL): the old 20 of the 3 dB law (-33.1 dB)
 
         // séquenceur
         uint8_t seq=0;
@@ -861,7 +861,7 @@ void test_A()       // son "a"
     
     obj_connect(objects_first_input_id[ADSR_____]+adsr*ADSR_INPUTS_NB+STAR,objects_first_output_id[TBUTTON__]+b*TBUT_OUTPUTS_NB+TOUCH_BUTTON);
 
-    asetup(adsr,18,0,50,35,31);
+    asetup(adsr,18,0,50,35,ADSR_MAX_LEVEL_CODERS);
 
     voices[v0].phase=0;
     voices[v1].phase=0;

@@ -7,7 +7,7 @@
 
 #include "rc_33tables.h"
 
-#define VERSION "v1.5c"
+#define VERSION "v1.5d"
 
 #define PROTO
 
@@ -202,8 +202,6 @@ typedef enum {
 
 #define MAX_STEP_FRA 65536  // décimales ratio sampleFreq/currFreq/adsr
 
-#define MAX_16B_LINEAR_VALUE 32     // 0 to 31 => 0,1,1.414,2,2.828,4,5.656,8,11.312,16,22.624 ... 8192,11583,16384,23167,32767
-#define MIN_16B_LINEAR_VALUE 0
 
 #define WAVE_LEVEL_STEPS 64                         // number of steps of the wave amplitude coders (0 = off)
 
@@ -252,7 +250,7 @@ enum Level_laws { LAW_VOL, LAW_FX, LEVEL_LAWS_NB };
 #define ADSR_SAMPLE_RATE 500
 #define DUR_ECH_NB 128                  // puissance de 2 !!! définit le pas dans les tables d'échantillons 
 #define ADSR_MAX_TIME_CODERS (DUR_ECH_NB-1)       // valeur maxi saisie par les coders      
-#define ADSR_MAX_LEVEL_CODERS (MAX_16B_LINEAR_VALUE-1)
+#define ADSR_MAX_LEVEL_CODERS (LEVEL_STEPS-1)      // sustain level: law LAW_VOL, as the other level coders
 #define ADSR_SCOPE_BUFFER_LEN TFT_W
 #define ADSR_START_TLEV 1       // trigger level of the start input: 0 -> positive (touch buttons, gates) and negative -> positive (lfos) both trigger
 
@@ -454,7 +452,7 @@ static_assert(((ECHO_BUF_LEN * 2) % 4) == 0, "the DMA clears bufEcho with 32-bit
 //#define CODER_LOG_LEN     256                                   // coder test: entries of the log (power of 2)
 //#define TEST_SYNTH_LEVEL                                        // general level test: test_synth_level(), touch button tb (7) starts every step
 //#define TEST_SEQ                                                // sequencer test: every second, the console shows what the clock input of SEQ0 receives (testSeqPrint, tests.cpp)
-//#define TEST_IRQ_PROF                                           // interrupt profile: mean and longest time of each handler of pwm_irq_handler (util.cpp), printed every IRQ_PROF_PRINT_MS (testIrqProfPrint, tests.cpp)
+//#define TEST_IRQ_PROF                                         // interrupt profile: mean and longest time of each handler of pwm_irq_handler (util.cpp), printed every IRQ_PROF_PRINT_MS (testIrqProfPrint, tests.cpp)
 #define IRQ_PROF_PRINT_MS 1000                                  // TEST_IRQ_PROF: interval between two console lines (ms)
 enum Irq_prof_ids { IRQP_CODER, IRQP_LFO, IRQP_ADSR, IRQP_LFMSCOPE, IRQP_AMPGLIDE, IRQP_FILTGLIDE, IRQP_LEDS, IRQP_TOTAL, IRQ_PROF_NB };
 #ifdef TEST_IRQ_PROF
