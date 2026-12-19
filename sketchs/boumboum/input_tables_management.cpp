@@ -20,8 +20,6 @@ extern int16_t   seq_ctl_input_id[][SEQ_INPUTS_NB];
 extern int16_t   seq_ctl_output_id[MAX_SEQ][SEQ_OUTPUTS_NB];
 extern uint8_t   seqStatus[MAX_SEQ];
 
-extern uint8_t   adsrStatus[MAX_ADSR];
-extern uint32_t  adsrCurrEch[MAX_ADSR];
 extern int16_t   adsr_ctl_input_id[][ADSR_INPUTS_NB];
 extern int16_t   adsr_ctl_output_id[][ADSR_OUTPUTS_NB];
 
@@ -778,27 +776,18 @@ void __not_in_flash_func(update_inputs)(int16_t id,int16_t valeur)  // met à jo
                 case A_SUST  :  setAdsrDur(object,ADSR_SUS);break;
                 case A_RELEAS:  setAdsrDur(object,ADSR_REL);break;
                 case A_LEVEL :  setAdsrLev(object);break;                       
-                case A_START :  ctl_input_prev_val[id]=prev;                            // start adsr
+                case A_START :  ctl_input_prev_val[id]=prev;                            // start adsr: adsrStart (adsr.cpp) gets the edges
                                 tlev=ctl_input_tlev[id];
+                                {
+                                const bool up=(valeur>=tlev && prev<tlev);
+                                const bool down=(valeur<=tlev && prev>tlev);
                                 switch(ctl_input_trig[id]){
                                     case INP_NO_TRIG:break;
-                                    case INP_UP_TRIG:
-                                        if(valeur>=tlev && prev<tlev){
-                                            adsrStatus[object]=ADSR_ATT;
-                                            adsrCurrEch[object]=0;
-                                            //printf("adsr:%u start\n",object);
-                                        }break;
-                                    case INP_DOWN_TRIG:
-                                        if(valeur<=tlev && prev>tlev){
-                                            adsrStatus[object]=ADSR_ATT;
-                                            adsrCurrEch[object]=0;
-                                        }break;
-                                    case INP_U_D_TRIG:
-                                        if((valeur>=tlev && prev<tlev) || (valeur<=tlev && prev>tlev)){
-                                            adsrStatus[object]=ADSR_ATT;
-                                            adsrCurrEch[object]=0;
-                                        }break;
+                                    case INP_UP_TRIG:   adsrStart(object,up,down,false);break;          // starts on the rising edge, gate end on the falling one
+                                    case INP_DOWN_TRIG: adsrStart(object,down,up,false);break;          // the reverse
+                                    case INP_U_D_TRIG:  adsrStart(object,up || down,false,true);break;  // both edges start: no gate end, the gate mode works as trig
                                     default:break;
+                                }
                                 }break;
                 case LFM____ :  {                                // lfm #
                                 setLfm(object);

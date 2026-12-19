@@ -43,9 +43,9 @@ add_executable(test_cpld
 pico_set_program_name(test_cpld "test_cpld")
 pico_set_program_version(test_cpld "0.1")
 
-# no console output needed for this test
+# USB enabled only so that picotool can load a new program
 pico_enable_stdio_uart(test_cpld 0)
-pico_enable_stdio_usb(test_cpld 0)
+pico_enable_stdio_usb(test_cpld 1)
 
 target_link_libraries(test_cpld
         pico_stdlib

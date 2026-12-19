@@ -118,6 +118,9 @@ extern uint16_t adsrCoderDecAtt[MAX_ADSR];
 extern uint16_t adsrCoderSusAtt[MAX_ADSR];
 extern uint16_t adsrCoderRelAtt[MAX_ADSR];
 extern uint16_t adsrCoderLevAtt[MAX_ADSR];
+extern uint8_t  adsrMode[MAX_ADSR];                           // modes of the ADSR, one bit per AdsrModes (adsr.cpp)
+extern uint16_t adsrCoderShape[ADSR_SHAPE_STAGES][MAX_ADSR];  // shape coders of the attack, the decay and the release (adsr.cpp)
+extern uint16_t adsrCoderCreux[ADSR_SHAPE_STAGES][MAX_ADSR];  // creux coders
 
 extern volatile int16_t menuAdsrCoders[];
 extern uint16_t* adsrVar[];
@@ -626,6 +629,9 @@ uint32_t tbIgnore=millisCounter+1;  // décale swIgnore/tbIgnore
 
 #define LINE_LEN (TFT_W/12+1)
 char buf[LINE_LEN];
+#define MENU_LINE_H   (12*2+1)            // height of a menu line (pixels)
+#define ADSR_PER_PAGE 4                   // ADSR menu: 2 lines of the normal font per ADSR, so 4 ADSR per page
+#define ADSR_LINE2_DY (LNK_FONT16_H+2)    // ADSR menu: second line of an ADSR, below the first one
 char buf2[LINE_LEN];
 char buf11x12[TFT_W/11+2];
 
@@ -670,12 +676,23 @@ enum FiltersCoders {
 
 enum AdsrCoders {        // coders pour menu adsr
      ADSRMENU,
-     ADSRATT,
+     ADSRATT,             // coders 1 to 4: durations (their switches: modes R, M, G, L)
      ADSRDEC,
      ADSRSUS,
      ADSRREL,
-     ADSRLEV
+     ADSRATTATT,          // coders 5 to 8: attenuators of the duration inputs
+     ADSRDECATT,
+     ADSRSUSATT,
+     ADSRRELATT,
+     ADSRSHD,             // coders 9 to 12: shape and creux of the decay and the release
+     ADSRCRD,
+     ADSRSHR,
+     ADSRCRR,
+     ADSRSHA=15,          // coders 15 and 16: shape and creux of the attack (13 and 14: general level, GLCODERATT and GLCODER)
+     ADSRCRA,
+     ADSRLEV              // coder 17: sustain level
 };
+static_assert(ADSRCRR<GLCODERATT && ADSRSHA>GLCODER && ADSRLEV<CODER_NB, "ADSR menu: coders 13 and 14 are the general level");
 
 enum EchoCoders {        // coders pour menu echo
      ECHOMENU,
@@ -824,7 +841,17 @@ void menus_init(){
     adsrVar[ADSRDEC-1]=adsrCoderDec;            // adsrVar[1]
     adsrVar[ADSRSUS-1]=adsrCoderSus;            // adsrVar[2]
     adsrVar[ADSRREL-1]=adsrCoderRel;            // adsrVar[3]
-    adsrVar[ADSRLEV-1]=adsrCoderLev;            // adsrVar[4]
+    adsrVar[ADSRATTATT-1]=adsrCoderAttAtt;
+    adsrVar[ADSRDECATT-1]=adsrCoderDecAtt;
+    adsrVar[ADSRSUSATT-1]=adsrCoderSusAtt;
+    adsrVar[ADSRRELATT-1]=adsrCoderRelAtt;
+    adsrVar[ADSRLEV-1]=adsrCoderLev;
+    adsrVar[ADSRSHA-1]=adsrCoderShape[ADSR_SS_ATT];
+    adsrVar[ADSRCRA-1]=adsrCoderCreux[ADSR_SS_ATT];
+    adsrVar[ADSRSHD-1]=adsrCoderShape[ADSR_SS_DEC];
+    adsrVar[ADSRCRD-1]=adsrCoderCreux[ADSR_SS_DEC];
+    adsrVar[ADSRSHR-1]=adsrCoderShape[ADSR_SS_REL];
+    adsrVar[ADSRCRR-1]=adsrCoderCreux[ADSR_SS_REL];
             // ***  Echo  ****
     echoVar[ECHODUR-1]=echoCoderDur;
     echoVar[ECHODURATT-1]=echoCoderDurAtt;
@@ -905,7 +932,14 @@ void title_dsp(const char* title,uint8_t item,uint8_t type,float v0, int32_t v1,
         case LFOS_____:snprintf(buf,LINE_LEN,"%s:%u %u %+i %c%c",title,item,lfosCodersFreq[item],lfosCoderCycleR[item]-MAXCODER_RC/2,onoff[i2s_running],onoff[tb7]);
                        snprintf(buf2,LINE_LEN,"crAt:%i frAt:%i",lfosCoderCycleRAtt[item],lfosCodersFreqAtt[item]);break;        
         case ADSRL____:snprintf(buf,LINE_LEN,"%s%u %c%c",title,item,onoff[i2s_running],onoff[tb7]);
-                       snprintf(buf2,LINE_LEN,"%u %u %u %+u %u",adsrCoderAtt[item],adsrCoderDec[item],adsrCoderSus[item],adsrCoderRel[item],adsrCoderLev[item]);break;
+                       {
+                       static const char modeChar[ADSR_MODES_NB]={'R','M','G','L'};      // modes of the current ADSR after its level ; '-' when off
+                       char m[ADSR_MODES_NB+1];
+                       for(uint8_t k=0;k<ADSR_MODES_NB;k++){m[k]=((adsrMode[item]>>k)&1)?modeChar[k]:'-';}
+                       m[ADSR_MODES_NB]=0;
+                       snprintf(buf2,LINE_LEN,"%3u %3u %3u %3u %2u %s",adsrCoderAtt[item],adsrCoderDec[item],adsrCoderSus[item],adsrCoderRel[item],adsrCoderLev[item],m);
+                       }
+                       break;
         case ECHOs____:snprintf(buf,LINE_LEN,"%s%u %c%c",title,item,onoff[i2s_running],onoff[tb7]);break;
         case REVERb___:snprintf(buf,LINE_LEN,"%s%u %c%c",title,item,onoff[i2s_running],onoff[tb7]);break;
         case SEQ______:snprintf(buf,LINE_LEN,"%s:%u %u %u %c%c",title,item,seqCoderGLev[item],seqCoderGLevAtt[item],onoff[i2s_running],onoff[tb7]);break;
@@ -919,6 +953,9 @@ void title_dsp(const char* title,uint8_t item,uint8_t type,float v0, int32_t v1,
     n=strlen(buf);
     memset(buf+n,' ',LINE_LEN-1-n);                     // padded with spaces: a shorter title erases the end of the previous one (still left of debug_ticker)
     buf[LINE_LEN-1]=0x00;
+    n=strlen(buf2);
+    memset(buf2+n,' ',LINE_LEN-1-n);                    // padded with spaces too: shorter values erase the end of the previous second line
+    buf2[LINE_LEN-1]=0x00;
     display(0,0,buf,0x001f,0x0000,1);
     if(type!=MENU0____){display(0,14,buf2,0x001f,0x0000,1);}
 }
@@ -1279,12 +1316,39 @@ void menuLineDsp(const char* menu,uint8_t line,uint8_t len,bool rev,uint8_t type
                         case ADSRDEC:setAdsrDurCoders(line,ADSR_DEC,cc,adsrCoderDecAtt[line]);break;
                         case ADSRSUS:setAdsrDurCoders(line,ADSR_SUS,cc,adsrCoderSusAtt[line]);break;
                         case ADSRREL:setAdsrDurCoders(line,ADSR_REL,cc,adsrCoderRelAtt[line]);break;
+                        case ADSRATTATT:setAdsrDurCoders(line,ADSR_ATT,adsrCoderAtt[line],cc);break;
+                        case ADSRDECATT:setAdsrDurCoders(line,ADSR_DEC,adsrCoderDec[line],cc);break;
+                        case ADSRSUSATT:setAdsrDurCoders(line,ADSR_SUS,adsrCoderSus[line],cc);break;
+                        case ADSRRELATT:setAdsrDurCoders(line,ADSR_REL,adsrCoderRel[line],cc);break;
                         case ADSRLEV:setAdsrLevCoders(line,cc,adsrCoderLevAtt[line]);break;
+                        case ADSRSHA:setAdsrShapeCoders(line,ADSR_SS_ATT,cc,adsrCoderCreux[ADSR_SS_ATT][line]);break;
+                        case ADSRCRA:setAdsrShapeCoders(line,ADSR_SS_ATT,adsrCoderShape[ADSR_SS_ATT][line],cc);break;
+                        case ADSRSHD:setAdsrShapeCoders(line,ADSR_SS_DEC,cc,adsrCoderCreux[ADSR_SS_DEC][line]);break;
+                        case ADSRCRD:setAdsrShapeCoders(line,ADSR_SS_DEC,adsrCoderShape[ADSR_SS_DEC][line],cc);break;
+                        case ADSRSHR:setAdsrShapeCoders(line,ADSR_SS_REL,cc,adsrCoderCreux[ADSR_SS_REL][line]);break;
+                        case ADSRCRR:setAdsrShapeCoders(line,ADSR_SS_REL,adsrCoderShape[ADSR_SS_REL][line],cc);break;
                         default: break;
                     }
                 }
-                snprintf(buf+2,LINE_LEN-2,"%3u %3u %3u %3u %2u",adsrCoderAtt[line],adsrCoderDec[line],adsrCoderSus[line],adsrCoderRel[line],adsrCoderLev[line]);
-                break;
+                {
+                static const char modeChar[ADSR_MODES_NB]={'R','M','G','L'};          // auto-Retrig, Masking, Gate, attack from the Level reached ; '-' when off
+                char m[ADSR_MODES_NB+1];
+                for(uint8_t k=0;k<ADSR_MODES_NB;k++){m[k]=((adsrMode[line]>>k)&1)?modeChar[k]:'-';}
+                m[ADSR_MODES_NB]=0;
+                // 2 lines of the normal font per ADSR, ADSR_PER_PAGE ADSR per page: 1) every duration with its attenuator ;
+                // 2) shape and creux (detents from the straight line) of A, D and R, the sustain level, then the modes
+                const uint16_t y=(line%ADSR_PER_PAGE)*2*MENU_LINE_H+first_row;
+                snprintf(chanBuf,sizeof(chanBuf),"%u A%3u/%-3u D%3u/%-3u S%3u/%-3u R%3u/%-3u",line,
+                    adsrCoderAtt[line],adsrCoderAttAtt[line],adsrCoderDec[line],adsrCoderDecAtt[line],
+                    adsrCoderSus[line],adsrCoderSusAtt[line],adsrCoderRel[line],adsrCoderRelAtt[line]);
+                if(!mode_scope){display(0,y,chanBuf,fgc,bgc,1);}
+                snprintf(chanBuf,sizeof(chanBuf),"  A%u%+3d D%u%+3d R%u%+3d L%2u %s",
+                    adsrCoderShape[ADSR_SS_ATT][line],(int)adsrCoderCreux[ADSR_SS_ATT][line]-ADSR_CREUX_SIDE,
+                    adsrCoderShape[ADSR_SS_DEC][line],(int)adsrCoderCreux[ADSR_SS_DEC][line]-ADSR_CREUX_SIDE,
+                    adsrCoderShape[ADSR_SS_REL][line],(int)adsrCoderCreux[ADSR_SS_REL][line]-ADSR_CREUX_SIDE,adsrCoderLev[line],m);
+                if(!mode_scope){display(0,y+ADSR_LINE2_DY,chanBuf,fgc,bgc,1);}
+                }
+                return;                                                         // displayed here, not with buf
 
             case LMUX_____:
                 //printf("%c=%u:%u cc:%3u v:%3u la:%3u lc:%3u ",fl[varChge ? 1:0],line,coder-(varChge ? 1:0),cc16,lfmVar[coder-(varChge ? 1:0)][line],lfmCoderAtt[coder-(varChge ? 1:0)][line],lfmCoder[coder-(varChge ? 1:0)][line]); // varChge true uniquement avec coder>0
@@ -1434,6 +1498,12 @@ bool tbChge(uint8_t t,const char* title,uint8_t line,uint8_t object_type){      
 }
 
 
+// lines per page of a menu shown by pages (0: every line on one screen)
+static uint8_t menuPageLines(uint8_t type)
+{
+    return (type==ADSRL____)?ADSR_PER_PAGE:0;
+}
+
 void fullMenuDsp(const char* title,const char* menu,uint8_t linesNb,uint8_t line_len,uint8_t currline,uint8_t type,uint8_t coder,uint32_t cc,bool mode_scope){
 
     first_row=begline;
@@ -1444,7 +1514,9 @@ void fullMenuDsp(const char* title,const char* menu,uint8_t linesNb,uint8_t line
     uint8_t bgl=0;                          // first line to display
     if(type==MENU0____){bgl=1;}             // skip unused MENU0___ entry
 
+    const uint8_t pl=menuPageLines(type);
     for(uint8_t l=bgl;l<linesNb;l++){
+        if(pl && l/pl!=currline/pl){continue;}  // shown by pages: only the page of the current line
         fillVoices();
         //printf("beg:%d m:%s l:%d len:%d cl:%d type:%d cod:%d\n",first_row,menu+line_len*l,l,line_len,currline==l,type,coder);//,cc,mode_scope,NO_VAR_CHANGE);
         menuLineDsp(menu,l,line_len,currline==l,type,coder,cc,mode_scope,NO_VAR_CHANGE);
@@ -1520,6 +1592,9 @@ static void menuSwitch(uint8_t type,uint8_t line,int s)
                 mmConnect();
                 mmLineDsp(MM_LINES-1-line,false);               // the other line: the colour of its frame may change (the line of the cursor, the triangle and the list: menuLineDsp, called next by coders_for_menu)
             }
+            break;
+        case ADSRL____:                                     // line = ADSR: the switches of coders 1 to 4 toggle its modes (AdsrModes, adsr.h)
+            if(s>=ADSRATT && s<ADSRATT+ADSR_MODES_NB){adsrModeSwitch(line,(uint8_t)(s-ADSRATT));}
             break;
         case SEQCHAN__:                                     // line = channel: the switches of the step coders toggle the gates of the current segment
             if(s==CHANSEG){seqChanOnOff(curSeq,line);}          // switch of the segment coder: channel on / off
@@ -1599,6 +1674,7 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
             else if(s>0){                                       // the other switches: their action depends on the menu
                 menuSwitch(object_type,line,s);
                 menuLineDsp(text,line,line_len,true,object_type,0,line,mode_scope,NO_VAR_CHANGE);
+                title_dsp(title,line,object_type);                  // the title can show what the switch changed (modes of an ADSR)
             }
 
             if(tbChge(MUTE_TBUT,title,line,object_type)){i2s_start(!i2s_running);muteLedUpdate();title_dsp(title,line,object_type);}
@@ -1617,12 +1693,19 @@ uint8_t coders_for_menu(const char* title,const char* text,uint8_t linesNb,uint8
                 if(object_type==MENU0____ && coder==0 && cc==0){cc=1;}  // skip unused MENU0____ entry
 
                 if(coder==0 && cc!=line){                   // coder 0 && line chge : scroll
-                                  
-                    menuLineDsp(text,line,line_len,false,object_type,coder,cc,mode_scope,NO_VAR_CHANGE);    // prev line no reverse display
-                    line=cc;
-                    menuCodersReload(object_type,line,var,cTC);     // rechargement de la valeur actuelle des coders (1 à n, le 0 est pour le depl vertical) pour la nouvelle ligne
-                    menuLineDsp(text,line,line_len,true,object_type,coder,cc,mode_scope,NO_VAR_CHANGE);     // new line reverse display
-                    title_dsp(title,line,object_type);          
+                    const uint8_t pl=menuPageLines(object_type);
+                    if(pl && cc/pl!=line/pl){               // shown by pages: another page
+                        line=cc;
+                        menuCodersReload(object_type,line,var,cTC);
+                        fullMenuDsp(title,text,linesNb,line_len,line,object_type,0,0,mode_scope);
+                    }
+                    else{
+                        menuLineDsp(text,line,line_len,false,object_type,coder,cc,mode_scope,NO_VAR_CHANGE);    // prev line no reverse display
+                        line=cc;
+                        menuCodersReload(object_type,line,var,cTC);     // rechargement de la valeur actuelle des coders (1 à n, le 0 est pour le depl vertical) pour la nouvelle ligne
+                        menuLineDsp(text,line,line_len,true,object_type,coder,cc,mode_scope,NO_VAR_CHANGE);     // new line reverse display
+                        title_dsp(title,line,object_type);
+                    }
                 }
 
                 if(coder>0 && var[coder-1]!=nullptr){                   // coder 1-n pour variables de l'objet ; (ex lfos : coder 1 freq, coder 2 rc)

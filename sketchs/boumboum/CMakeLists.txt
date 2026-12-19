@@ -81,6 +81,7 @@ add_executable(boumboum
 	blank_.S
 	miscControls.cpp				# lf mixers, touch buttons, echo, reverb
 	adsr.cpp				# adsr
+	adsr_shape_tables.cpp		# adsr: tables of the shapes, generated on PC (adsr_shape_gen.cpp)
 	sequencer.cpp
 	input_tables_management.cpp			
 	rc_33tables.cpp

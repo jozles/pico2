@@ -246,11 +246,15 @@ enum Level_laws { LAW_VOL, LAW_FX, LEVEL_LAWS_NB };
 
 /* Adsrl */
 
-#define MAX_ADSR 8
+#define MAX_ADSR 16
 #define ADSR_SAMPLE_RATE 500
 #define DUR_ECH_NB 128                  // puissance de 2 !!! définit le pas dans les tables d'échantillons 
 #define ADSR_MAX_TIME_CODERS (DUR_ECH_NB-1)       // valeur maxi saisie par les coders      
 #define ADSR_MAX_LEVEL_CODERS (LEVEL_STEPS-1)      // sustain level: law LAW_VOL, as the other level coders
+#define ADSR_CREUX_UNIT 10      // creux coder: detents for a creux of 1 (creux = (coder - ADSR_CREUX_SIDE) / ADSR_CREUX_UNIT)
+#define ADSR_CREUX_SIDE 15      // detents on each side of the straight line: creux -1.5 .. +1.5
+#define ADSR_CREUX_CODER_MAX (2*ADSR_CREUX_SIDE)
+#define ADSR_SHAPE_TAB_LEN 256  // segments of the table of a shape (ADSR_SHAPE_TAB_LEN+1 points, read with a linear interpolation ; adsr_shape_tables.cpp)
 #define ADSR_SCOPE_BUFFER_LEN TFT_W
 #define ADSR_START_TLEV 1       // trigger level of the start input: 0 -> positive (touch buttons, gates) and negative -> positive (lfos) both trigger
 

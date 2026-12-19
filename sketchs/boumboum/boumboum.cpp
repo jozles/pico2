@@ -14,6 +14,7 @@
 #include "frequences.h"
 #include "leds.h"
 #include "menus.h"
+#include "adsr.h"
 #include "tests.h"
 #include "screen.h"
 #include "pictos.h"
@@ -79,9 +80,13 @@ volatile int16_t menuLfosCoders[CODER_NB];              // [0] curr input nb ; [
 uint16_t menuMaxLfosCoders[CODER_NB]={MAX_LFO-1,LFOS_MAX_FREQ_CODERS,MAXCODER_RC,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,0,0,0};
 uint16_t* lfosVar[CODER_NB];                            // inits dans menu.cpp ; les éléments inutilisés sont nullptr                
 
-#define ADSR_VAR_NB (1+5)
-volatile int16_t menuAdsrCoders[CODER_NB];              // [0] curr input nb ; [1] Att ; [2] Dec ; [3] Sus ; [4] Rel ; [5] Lev
-uint16_t menuMaxAdsrCoders[CODER_NB]={MAX_ADSR-1,ADSR_MAX_TIME_CODERS,ADSR_MAX_TIME_CODERS,ADSR_MAX_TIME_CODERS,ADSR_MAX_TIME_CODERS,ADSR_MAX_LEVEL_CODERS,0,0};
+#define ADSR_VAR_NB (1+16)
+volatile int16_t menuAdsrCoders[CODER_NB];              // [0] curr input nb ; [1..4] A, D, S, R ; [5..8] their attenuators ; [9..12] shape, creux of D, R ; [13..14] general level ; [15..16] shape, creux of A ; [17] sustain level
+uint16_t menuMaxAdsrCoders[CODER_NB]={MAX_ADSR-1,ADSR_MAX_TIME_CODERS,ADSR_MAX_TIME_CODERS,ADSR_MAX_TIME_CODERS,ADSR_MAX_TIME_CODERS,
+    MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,MAX_ATT_CODER_VAL,
+    ADSR_SHAPES_NB-1,ADSR_CREUX_CODER_MAX,ADSR_SHAPES_NB-1,ADSR_CREUX_CODER_MAX,
+    0,0,                                                // general level: set by coders_for_menu
+    ADSR_SHAPES_NB-1,ADSR_CREUX_CODER_MAX,ADSR_MAX_LEVEL_CODERS};
 uint16_t* adsrVar[CODER_NB];                            // inits dans menu.cpp ; les éléments inutilisés sont nullptr 
 
 #define LFM_VAR_NB (1+4)                         
