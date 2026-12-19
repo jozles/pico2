@@ -35,7 +35,8 @@
     À l'entrée :
         menuLevel++ (1 : menu de premier niveau)
         coders du niveau général branchés : GLCODER (14) et GLCODERATT (13), présents dans tous les menus, valeur
-            unique (indice 0, voir coderIdx)
+            unique (indice 0, voir coderIdx) ; GLCODER 0..LEVEL_STEPS-1 (63), gain unité au pas 63 (loi LAW_VOL,
+            ctl_values.h § 3.d)
         menuCodersReload : les coders prennent les valeurs de la ligne (menuLineChange d'abord)
         coderSetup : tables passées à l'interruption
         fullMenuDsp : écran effacé, titre (title_dsp), toutes les lignes, la ligne courante en vidéo inverse
@@ -52,11 +53,10 @@
         coder k >= 1 avec var[k-1] : si sa valeur diffère de la table, elle y est rangée, puis menuLineDsp
             (VAR_CHANGE) applique le réglage et réaffiche la ligne ; si menuLineDsp le demande (menuReloadRequest),
             les coders sont rechargés
-    Le mode scope est débranché.
 
     ===== 3. menuLineDsp : traitement et affichage d'une ligne =====
 
-    D'abord GLCODER et GLCODERATT (setSynthLevelCoders), pour tous les menus.
+    D'abord GLCODER et GLCODERATT (setSynthLevelCoders), pour tous les menus (puis varChge = false).
     Puis selon le type de menu : si un coder a changé, appel de la fonction setXxxCoders de l'objet, puis
     formatage de la ligne.
     Affichage : police 1, y = ligne x 25 + begline (34) ; menu général : pas de 18 pixels depuis begline_menu0 (3) ;
@@ -79,8 +79,7 @@
     x16, puis x CODER_ACC_MAX (64), limité au maximum / 64).
     Coder de fréquence (maximum >= CODER_PITCH_MIN_MAXI (1024)) : touch button CODER_COARSE_TOUCH (0) tenu, un
     demi-ton (CODER_COARSE_PITCH (64)) par cran.
-    Coders GLCODERATT (13) et GLCODER (14) : niveau général dans tous les menus ; SUB_MENU_SWITCH (15) : sous-menu
-    là où il en existe un.
+    Les plages et conversions des valeurs de chaque coder : voir ctl_values.h § 2.
 
     ===== 5. Les menus, coder par coder (le coder 0 choisit la ligne partout) =====
 
@@ -100,19 +99,38 @@
         5 son atténuateur
 
     voices eff (VOICES_EF) :
-        1 écho ; 2 son atténuateur ; 3 réverbération ; 4 son atténuateur ; 5 gain de la voice ; 6 son atténuateur
+        1 envoi écho ; 2 son atténuateur ; 3 envoi réverbération ; 4 son atténuateur ; 5 gain de la voice ;
+        6 son atténuateur ; niveaux 1, 3, 5 : 0..WAVE_LEVEL_STEPS-1 (63) ; envois en loi LAW_FX, gain en loi
+        LAW_VOL (unité au pas 63)
 
     lfos (LFOS_____) :
         1 fréquence ; 2 rapport cyclique ; 3 et 4 leurs atténuateurs (2e ligne du titre)
 
-    adsrl (ADSRL____) :
-        1 attaque ; 2 déclin ; 3 maintien ; 4 relâchement ; 5 niveau
+    adsrl (ADSRL____, une ligne par ADSR, MAX_ADSR (16)) :
+        1 attaque ; 2 déclin ; 3 maintien ; 4 relâchement (durées) ; 5 à 8 leurs atténuateurs ;
+        9/10 forme/creux du déclin ; 11/12 forme/creux du relâchement ; 15/16 forme/creux de l'attaque ;
+        formes 0..ADSR_SHAPES_NB-1 (2) : 0 rc, 1 demi-sinus, 2 marches ; creux 0..ADSR_CREUX_CODER_MAX (30),
+        affiché −15..+15 (0 = droite) ; voir ctl_values.h § 3.e ; 13 et 14 restent GLCODERATT et GLCODER ;
+        17 niveau de sustain (0..ADSR_MAX_LEVEL_CODERS (63), loi LAW_VOL)
+        switchs des coders 1 à 4 (menuSwitch, adsrModeSwitch) : chacun bascule un mode (AdsrModes, adsr.h) :
+            1 R auto-retrig ; 2 M masquage des starts pendant un cycle ; 3 G gate (palier tenu tant que STAR est
+            haute) ; 4 L reprise de l'attaque au niveau atteint (sinon à 0)
+        pas de coder pour l'atténuateur du sustain ni pour les entrées de forme et de creux (proto)
+        affichage : police 1, 2 lignes par ADSR, ADSR_PER_PAGE (4) ADSR par page (menuPageLines) ; un
+            changement de ligne vers une autre page réaffiche tout (fullMenuDsp) :
+            ligne 1 : « n A durée/att D durée/att S durée/att R durée/att »
+            ligne 2 : « A forme creux D forme creux R forme creux L niveau » puis les modes
+        modes : une lettre par mode actif, « - » sinon (« ---L » au démarrage)
+        titre : ligne 1 « ADSR n » et l'état du son ; ligne 2 : durées A D S R, niveau, modes, à largeur
+            fixe, complétée par des espaces (title_dsp, aussi appelé après un switch)
 
     lf mux (LMUX_____) : pour chaque entrée i (0..LFM_INPUTS_NB-1 (3)) : coder 2i+1 niveau, coder 2i+2 atténuateur
-        (entrée 0 : gain général ; entrées 1 à 3 : signaux mélangés)
+        (entrée 0 : gain général ; entrées 1 à 3 : signaux mélangés) ; 2 sorties, choisies dans le mapping :
+        OUT et LEV (sortie de niveau : voir ctl_values.h § 3.d)
         ligne en police 1 : lf mux puis « niveau atténuateur » de chaque entrée
 
-    echo (ECHOs____) : 1 durée ; 2 son atténuateur ; 3 injection ; 4 son atténuateur ; 5 retour ; 6 son atténuateur
+    echo (ECHOs____) : 1 durée ; 2 son atténuateur ; 3 injection ; 4 son atténuateur ; 5 retour
+        (0..WAVE_LEVEL_STEPS-1 (63), loi LAW_FX) ; 6 son atténuateur
 
     reverb (REVERb___) : même schéma avec durée, brillance, retour
 
